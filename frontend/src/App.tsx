@@ -1,0 +1,331 @@
+import { useEffect, useMemo, useRef } from 'react';
+import {
+  getBridge,
+  type CatalogProgress,
+  type Config,
+  type HostDialog,
+  type JobSnapshot,
+  type SessionStatus,
+  type WindowState,
+} from './lib/bridge';
+import { computeFilteredResults } from './lib/filtering';
+import { useAppStore, useT } from './stores/appStore';
+import { useCatalogStore } from './stores/catalogStore';
+import { useFilterStore } from './stores/filterStore';
+import { useInstallStore } from './stores/installStore';
+import { usePlayerStore } from './stores/playerStore';
+import { useSessionStore } from './stores/sessionStore';
+import { TitleBar } from './components/TitleBar';
+import { FilterBar } from './components/FilterBar';
+import { SearchToolbar } from './components/SearchToolbar';
+import { ChartList } from './components/ChartList';
+import { UserProfileView } from './components/UserProfileView';
+import { ChartOverlay } from './components/ChartOverlay';
+import { MyPlaylistsDialog, PlaylistSyncDialog } from './components/PlaylistPopover';
+import { UploadDialog } from './components/UploadDialog';
+import { SettingsDialog } from './components/SettingsDialog';
+import { StartupSyncModal, SyncToastBanner } from './components/StartupSyncModal';
+import { DirectoryConfirmDialog, HostConfirmDialog, QueueDock } from './components/QueueDock';
+import { Footer } from './components/Footer';
+import styles from './App.module.css';
+
+function isInteractiveShortcutTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (
+    target.closest(
+      'input, textarea, select, button, a[href], summary, [role="slider"], [role="combobox"], [role="listbox"], [role="menu"], [role="menuitem"], [role="dialog"]',
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function App() {
+  const t = useT();
+  const locale = useAppStore((s) => s.locale);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
+  const playlistsOpen = useAppStore((s) => s.playlistsOpen);
+  const uploadOpen = useAppStore((s) => s.uploadOpen);
+  const syncPlaylistId = useAppStore((s) => s.syncPlaylistId);
+  const profileUserId = useAppStore((s) => s.profileUserId);
+  const chartOverlay = useAppStore((s) => s.chartOverlay);
+  const hostDialog = useAppStore((s) => s.hostDialog);
+
+  const charts = useCatalogStore((s) => s.charts);
+  const startupOpen = useCatalogStore((s) => s.startupOpen);
+
+  const applied = useFilterStore((s) => s.applied);
+  const searchQuery = useFilterStore((s) => s.searchQuery);
+  const searchScopes = useFilterStore((s) => s.searchScopes);
+  const selectedTags = useFilterStore((s) => s.selectedTags);
+  const installFilter = useFilterStore((s) => s.installFilter);
+  const sortBy = useFilterStore((s) => s.sortBy);
+  const sortDir = useFilterStore((s) => s.sortDir);
+  const uploaderNames = useFilterStore((s) => s.uploaderNames);
+
+  const presenceMap = useInstallStore((s) => s.presenceMap);
+  const confirmChart = useInstallStore((s) => s.confirmChart);
+  const confirmCallback = useInstallStore((s) => s.confirmCallback);
+
+  const modalOpen =
+    settingsOpen ||
+    playlistsOpen ||
+    uploadOpen ||
+    syncPlaylistId !== null ||
+    chartOverlay !== null ||
+    hostDialog !== null ||
+    startupOpen ||
+    confirmChart !== null ||
+    confirmCallback !== null;
+
+  const modalOpenRef = useRef(modalOpen);
+  modalOpenRef.current = modalOpen;
+
+  // Compute filtered & sorted chart results reactively from local cache only (zero network scraping).
+  const { filtered, tagCandidates, unknownExcluded } = useMemo(
+    () =>
+      computeFilteredResults(charts, {
+        criteria: applied,
+        searchQuery,
+        searchScopes,
+        selectedTags,
+        installFilter,
+        sortBy,
+        sortDir,
+        locale,
+        presenceMap,
+        uploaderNames,
+      }),
+    [
+      charts,
+      applied,
+      searchQuery,
+      searchScopes,
+      selectedTags,
+      installFilter,
+      sortBy,
+      sortDir,
+      locale,
+      presenceMap,
+      uploaderNames,
+    ],
+  );
+
+  // Initial bootstrap + Wails event subscriptions.
+  useEffect(() => {
+    let disposed = false;
+    const bridge = getBridge();
+
+    const unsubs = [
+      bridge.onEvent('catalog:progress', (data) => {
+        if (data && typeof data === 'object') {
+          useCatalogStore.getState().setProgress(data as CatalogProgress);
+        }
+      }),
+      bridge.onEvent('catalog:updated', () => {
+        void useCatalogStore
+          .getState()
+          .loadFromBackend()
+          .then(() => {
+            usePlayerStore.getState().reconcileCatalog(useCatalogStore.getState().byId);
+            void useInstallStore.getState().refreshIndex();
+          });
+      }),
+      bridge.onEvent('job:updated', (data) => {
+        if (data && typeof data === 'object') {
+          useInstallStore.getState().applyJobUpdate(data as JobSnapshot);
+        }
+      }),
+      bridge.onEvent('session:updated', (data) => {
+        if (data && typeof data === 'object') {
+          useSessionStore.getState().setSessionStatus(data as SessionStatus);
+        }
+      }),
+      bridge.onEvent('window:state', (data) => {
+        if (data && typeof data === 'object') {
+          useAppStore.getState().setWindowState(data as WindowState);
+        }
+      }),
+      bridge.onEvent('window:focus', () => {
+        if (useInstallStore.getState().activeJobsCount === 0 && useCatalogStore.getState().charts.length > 0) {
+          void useInstallStore.getState().refreshIndex();
+        }
+      }),
+      bridge.onEvent('app:dialog', (data) => {
+        useAppStore.getState().setHostDialog((data as HostDialog | null) ?? null);
+      }),
+      bridge.onEvent('app:exiting', (data) => {
+        useAppStore.getState().setExiting(Boolean(data));
+      }),
+      bridge.onEvent('config:updated', (data) => {
+        if (data && typeof data === 'object') {
+          useAppStore.getState().setConfig(data as Config);
+        }
+      }),
+    ];
+
+    void (async () => {
+      try {
+        const boot = await bridge.getBootstrap();
+        if (disposed) return;
+
+        useAppStore.getState().setFromBootstrap({
+          version: boot.version,
+          config: boot.config,
+          targetDir: boot.targetDir,
+          defaultGameDir: boot.defaultGameDir,
+          window: boot.window,
+          pendingDialog: boot.pendingDialog,
+        });
+        usePlayerStore.getState().initVolume(boot.config.playerVolume);
+        useCatalogStore.getState().setStatus(boot.catalogStatus);
+        useSessionStore.getState().setSessionStatus(boot.session);
+        useInstallStore.getState().applyActivity(boot.activity);
+
+        if (boot.catalogStatus.hasData) {
+          await useCatalogStore.getState().loadFromBackend();
+          if (disposed) return;
+          void useInstallStore.getState().refreshIndex();
+        }
+
+        if (!boot.catalogStatus.hasData || boot.catalogStatus.stale) {
+          await useCatalogStore.getState().runStartupSync();
+          if (disposed) return;
+          usePlayerStore.getState().reconcileCatalog(useCatalogStore.getState().byId);
+          void useInstallStore.getState().refreshIndex();
+        }
+
+        if (boot.config.autoUpdateCharts && useCatalogStore.getState().charts.length > 0) {
+          void bridge.runAutoUpdate().catch(() => {});
+        }
+      } catch {
+        // Ignore bootstrap rejection in detached environments.
+      }
+    })();
+
+    return () => {
+      disposed = true;
+      for (const unsub of unsubs) {
+        try {
+          unsub();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
+
+  // Re-index installations whenever catalog chart list first arrives.
+  useEffect(() => {
+    if (charts.length > 0 && !useInstallStore.getState().indexLoaded) {
+      void useInstallStore.getState().refreshIndex();
+    }
+  }, [charts.length]);
+
+  // Global keyboard shortcuts for audio preview (Space / ArrowLeft / ArrowRight) + hidden pause.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (modalOpenRef.current) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isInteractiveShortcutTarget(e.target)) return;
+
+      const player = usePlayerStore.getState();
+      if (!player.track || player.status === 'idle' || player.status === 'error') return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        player.togglePlayPause(true);
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        player.seekRelative(-5);
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        player.seekRelative(5);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        usePlayerStore.getState().pauseForHidden();
+      }
+    };
+
+    const onPageHide = () => {
+      usePlayerStore.getState().pauseForHidden();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, []);
+
+  // Scroll performance isolation class (`html.is-scrolling`).
+  useEffect(() => {
+    let timer: number | null = null;
+    const onScroll = () => {
+      document.documentElement.classList.add('is-scrolling');
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        document.documentElement.classList.remove('is-scrolling');
+      }, 140);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (timer !== null) window.clearTimeout(timer);
+      document.documentElement.classList.remove('is-scrolling');
+    };
+  }, []);
+
+  // Shared 60s manual review refresh countdown ticker.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      useSessionStore.getState().tickCooldown();
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  return (
+    <div className={styles.shell}>
+      <TitleBar modalOpen={modalOpen} />
+
+      <main className={styles.main} aria-label={t('app.browseHeading')}>
+        {profileUserId !== null ? (
+          <UserProfileView userId={profileUserId} />
+        ) : (
+          <>
+            <FilterBar />
+            <SearchToolbar
+              totalResults={filtered.length}
+              tagCandidates={tagCandidates}
+              unknownExcluded={unknownExcluded}
+            />
+            <ChartList charts={filtered} />
+          </>
+        )}
+      </main>
+
+      <Footer />
+
+      {/* Overlays, Modals, Floating Dock & Toasts */}
+      <ChartOverlay />
+      <MyPlaylistsDialog />
+      <PlaylistSyncDialog />
+      <UploadDialog />
+      <SettingsDialog />
+      <DirectoryConfirmDialog />
+      <HostConfirmDialog />
+      <StartupSyncModal />
+      <QueueDock />
+      <SyncToastBanner />
+    </div>
+  );
+}
+export default App;

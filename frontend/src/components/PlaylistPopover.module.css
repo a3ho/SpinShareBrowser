@@ -1,0 +1,238 @@
+@layer overlays {
+  .pickerPopover {
+    z-index: var(--z-popover);
+    width: min(320px, calc(100vw - 24px));
+    padding: 14px;
+    border-radius: var(--radius);
+    background: var(--surface-reading);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-reading);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .pickerTitle {
+    font-size: var(--type-control);
+    font-weight: var(--weight-semibold);
+    color: var(--text);
+  }
+
+  .pickerList {
+    max-height: 200px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .checkboxRow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: var(--radius-chip);
+    cursor: pointer;
+    font-size: var(--type-control);
+    color: var(--text);
+  }
+
+  .checkboxRow:hover {
+    background: var(--surface-hover);
+  }
+
+  .checkboxTitle {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .countMeta {
+    font-size: var(--type-meta);
+    color: var(--muted);
+  }
+
+  .inlineCreate,
+  .createBar {
+    display: flex;
+    gap: 8px;
+  }
+
+  .textInput {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    padding: 0 10px;
+    border-radius: var(--radius-control);
+    background: var(--surface-input);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-size: var(--type-control);
+  }
+
+  .pickerFooter {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .overlay {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-modal);
+    background: #000000a6;
+  }
+
+  .dialog,
+  .syncDialog {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: var(--z-modal);
+    width: min(640px, calc(100vw - 32px));
+    max-height: min(760px, calc(100dvh - 48px));
+    padding: 20px 22px;
+    border-radius: var(--radius-dialog);
+    background: var(--surface-dialog);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-dialog);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .syncDialog {
+    width: min(480px, calc(100vw - 32px));
+  }
+
+  .dialogHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .dialogTitle {
+    font-family: var(--font-display);
+    font-size: var(--type-subtitle);
+    font-weight: var(--weight-display);
+    color: var(--text);
+  }
+
+  .closeBtn {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--surface);
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .closeBtn:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .playlistRows {
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .playlistRow {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: var(--radius-cover);
+    background: var(--surface-row);
+    border: 1px solid var(--line);
+    flex-wrap: wrap;
+  }
+
+  .plCover,
+  .plCoverFallback {
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-chip);
+    flex-shrink: 0;
+  }
+
+  .plCover {
+    object-fit: cover;
+  }
+
+  .plCoverFallback {
+    background: linear-gradient(135deg, #101114, var(--pink));
+  }
+
+  .plInfo {
+    flex: 1;
+    min-width: 140px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .plName {
+    font-size: var(--type-body);
+    font-weight: var(--weight-semibold);
+    color: var(--text);
+  }
+
+  .plActions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .syncBody {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .syncSummary {
+    font-size: var(--type-body);
+    color: var(--text-secondary);
+  }
+
+  .dlcNote {
+    font-size: var(--type-control);
+    color: var(--muted);
+  }
+
+  .progressText {
+    font-size: var(--type-control);
+    color: var(--pink);
+    font-weight: var(--weight-semibold);
+  }
+
+  .doneText {
+    font-size: var(--type-control);
+    color: var(--green);
+    font-weight: var(--weight-semibold);
+  }
+
+  .syncActions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 6px;
+  }
+
+  .emptyText {
+    padding: 14px;
+    text-align: center;
+    font-size: var(--type-control);
+    color: var(--muted);
+  }
+
+  .errorText {
+    font-size: var(--type-meta);
+    color: var(--error);
+  }
+}

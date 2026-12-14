@@ -33,86 +33,79 @@ permissions:
 
 jobs:
   fast-checks:
-    name: Fast offline checks
+    name: Frontend typecheck & unit tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
-      - name: Verify web bundle sync
-        run: python3 scripts/build_web.py --check
-      - name: Offline JavaScript regression checks
-        run: |
-          for f in tests/test_*.cjs; do
-            echo "Running $f"
-            node "$f"
-          done
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: TypeScript strict check
+        working-directory: frontend
+        run: npm run typecheck
+      - name: Vitest unit & integration tests
+        working-directory: frontend
+        run: npm test
+      - name: Production Vite build
+        working-directory: frontend
+        run: npm run build
 
   verify-windows:
-    name: Windows build & regression
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    name: Windows Go + Wails build & regression
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-go@v5
         with:
-          python-version: '3.12.10'
-          architecture: x64
-          cache: 'pip'
-          cache-dependency-path: requirements-build.txt
+          go-version: '1.27'
+          cache: true
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
-      - name: Install exact build dependencies
-        run: python -m pip install -r requirements-build.txt
-      - name: Verify web bundle sync
-        run: python scripts/build_web.py --check
-      - name: Check dependencies and source manifest
-        run: python scripts/build.py --qa --preflight
-      - name: Offline Python regression checks
-        run: python -m unittest discover -s tests -p "test_*.py"
-      - name: Offline JavaScript regression checks
-        shell: pwsh
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Frontend typecheck, Vitest & production build
+        working-directory: frontend
         run: |
-          Get-ChildItem .\tests -Filter 'test_*.cjs' | Sort-Object Name | ForEach-Object {
-            node $_.FullName
-            if ($LASTEXITCODE -ne 0) { throw "JavaScript test failed: $($_.Name)" }
-          }
-      - name: Cache build tools & Playwright
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Go unit tests with race detector
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -count=1 ./...
+      - name: Headless Edge E2E UI verification
+        run: node e2e/verify_ui.mjs
+      - name: Cache Inno Setup & WebView2 tools
         uses: actions/cache@v4
         with:
-          path: |
-            build/tools
-            build/browser-tools
-          key: win-tools-inno7.1.0-pw1.62.1-${{ hashFiles('scripts/build.py') }}
-      - name: Install browser verification tool
-        shell: pwsh
-        run: |
-          if (-not (Test-Path build/browser-tools/node_modules/playwright)) {
-            npm install --prefix build/browser-tools --no-audit --no-fund playwright@1.62.1
-          }
-      - name: Headless Edge interface smoke checks
-        env:
-          PLAYWRIGHT_BROWSER_CHANNEL: msedge
-        shell: pwsh
-        run: |
-          $env:NODE_PATH = (Resolve-Path build/browser-tools/node_modules).Path
-          node scripts/browser_smoke.cjs
-          if ($LASTEXITCODE -ne 0) { throw 'Headless browser smoke check failed.' }
+          path: build/tools
+          key: win-tools-inno7.1.0-${{ hashFiles('packaging/build/main.go') }}
+      - name: Packaging preflight
+        run: go run ./packaging/build --qa --preflight
       - name: Build unpublished verification artifacts
         if: github.event_name != 'workflow_dispatch' || !inputs.installer_smoke
-        run: python scripts/build.py --qa
-      - name: Build the formal release candidate
+        run: go run ./packaging/build --qa --skip-frontend
+      - name: Build formal release candidate
         if: github.event_name == 'workflow_dispatch' && inputs.installer_smoke
-        run: python scripts/build.py
+        run: go run ./packaging/build --skip-frontend
       - name: Verify installer Cancel and Retry on a private desktop
         run: python scripts/installer_cancel_smoke.py --compiler build/tools/inno-7.1.0/ISCC.exe --prove-regression
       - uses: actions/upload-artifact@v4
@@ -137,7 +130,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12.10'
+          python-version: '3.12'
           architecture: x64
       - uses: actions/download-artifact@v4
         with:

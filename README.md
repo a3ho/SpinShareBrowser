@@ -2,16 +2,17 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-A third-party Windows app for browsing, installing, and managing local [SpinShare](https://spinsha.re/) charts.
+A third-party Windows desktop app for browsing, previewing, installing, and managing custom [SpinShare](https://spinsha.re/) charts for *Spin Rhythm XD*.
 
 ![Browse and manage local SpinShare charts](docs/images/overview-en.png)
 
-## Version 2.1.1
+## Version 3.0.0
 
-Released September 14, 2026. Screenshots and demonstrations show the current interface with isolated example data.
+Screenshots show the current interface with isolated example data.
 
-- Fix newly downloaded charts showing **Local files differ** when the saved chart list is older than the download. The app updates the list and checks again when updates are available.
-- Keep installation indicators in sync when newer chart data is loaded from the background cache.
+- Rebuilt as a lightweight, fast native Windows app with no `.NET Framework` requirement and a much smaller download.
+- Seamlessly upgrades existing `2.x` installations while keeping your settings and locally installed charts intact.
+- Preserves the complete browsing, preview, install, auto-update, playlist, review, profile, notification, and chart upload experience.
 
 [Read the changelog](CHANGELOG.md)
 
@@ -19,23 +20,23 @@ Released September 14, 2026. Screenshots and demonstrations show the current int
 
 ## Features
 
-- Filter by difficulty and upload date.
-- Search the filtered charts by title, subtitle, artist, or uploader / charter.
-- Combine independent tag filters, with result counts for each suggestion and a sticky selected-tag bar.
-- Show all charts, installed charts, charts with different local contents, or uninstalled charts using locally verified installation status.
-- Sort by upload date, difficulty rating, views, downloads, or title.
-- Play a chart's complete song in one global header player.
-- Browse cover art, author notes and tags, optionally show full comments, install charts, check their installation status, and remove verified local charts.
-- English and Simplified Chinese interface.
+- Filter by difficulty, difficulty rating range, and upload date.
+- Search filtered charts by title, subtitle, artist, or charter / uploader.
+- Combine multiple tag filters with live result counts and quick tag clicks on any card.
+- Filter by local installation status (all, installed, local files differ, or not installed) and sort by upload date, rating, views, downloads, or title.
+- Preview full chart songs in one global top-bar player with volume control and keyboard shortcuts.
+- Install, reinstall, auto-update unmodified charts, and remove verified local charts directly from the app.
+- Optional SpinShare sign-in for managing playlists, one-click playlist sync to the game, reading and posting reviews, checking notifications, viewing user profiles, and uploading or deleting your own charts.
+- Synchronized English and Simplified Chinese interface.
 
 ## Install
 
 **[Download for Windows](https://github.com/a3ho/SpinShareBrowser/releases/latest)**
 
-1. On the release page, download `SpinShareBrowser-2.1.1-windows-x64-setup.exe` under **Assets**. Source archives are for building the app.
+1. On the release page, download `SpinShareBrowser-3.0.0-windows-x64-setup.exe` under **Assets**. Source archives are for building the app.
 2. Run the installer and follow Setup. It installs for your Windows account, adds a Start Menu entry, and offers a desktop shortcut.
 
-Requires **Windows 10 version 1903 or later, or Windows 11 (x64)**, and **.NET Framework 4.8 or later**. Python and the app libraries are bundled.
+Requires **Windows 10 version 1903 or later, or Windows 11 (x64)**. No `.NET Framework` or Python installation is required.
 
 The installer is not code-signed, so Windows may show an unknown-publisher or SmartScreen warning. Download it only from this repository's latest Release and verify it with the provided `.sha256` file.
 
@@ -45,59 +46,58 @@ Setup reuses an existing **Microsoft Edge WebView2 Runtime 123.0.2420.47 or late
 
 ### Browse and find charts
 
-1. Choose a difficulty and upload date, then select **Filter charts**.
-2. Narrow the results with keyword search, tags, installation status, and sorting.
-3. Use the page controls to move through the list, or choose **Unlimited** to keep loading charts as you scroll.
+1. Choose difficulties, rating range, and upload date, then select **Apply**.
+2. Narrow results with keyword search, tags, installation status, and sorting.
+3. Move through pages or choose **Unlimited** to load more charts as you scroll.
 
-Select **Add tag** to combine tags, or select a tag directly on a chart card. **Reset filters** returns to the default browsing view.
+Select **Add tag** to combine tags, or select a tag directly on a chart card. **Reset** returns to the default browsing criteria.
 
-Song titles, subtitles, artists and charter names are searched locally. Uploader accounts are looked up online when needed. If that lookup fails, local matches remain visible and you can retry.
-
-![Filter, search, install, and manage a chart](docs/images/workflow-en.gif)
+Song titles, subtitles, artists, and charter names are searched locally. Uploader accounts are looked up online on demand. If that lookup fails, local matches remain visible and you can retry.
 
 ### Play songs
 
-Move the pointer over a chart cover and select the play button. The global player at the top shows the current song and lets you pause, resume, or drag the timeline.
+Hover over a chart cover and select the play button. The global player in the top bar shows the current song and lets you pause, resume, adjust volume, or drag the progress bar.
 
-Some charts use music from the game. To preview them, keep Spin Rhythm XD and any required DLC installed through Steam.
+Some charts use official game audio. To preview them, keep *Spin Rhythm XD* and any required DLC installed through Steam.
 
-After a song starts playing, press **Space** to pause or resume. Press **Left** or **Right** to seek by five seconds. These shortcuts are disabled while you are typing.
+Once a song is loaded, press **Space** to pause or resume, and **Left** / **Right** to seek by five seconds. Shortcuts are disabled while typing or when a dialog is open.
 
 ### Read notes and reviews
 
-Short author notes appear directly on the chart card. Select a longer note to read the full text.
+Short author notes appear directly on the chart card; select a longer note to expand the full text.
 
-Select the review count to read reviews in a floating panel. Turn on **Expand all reviews** when you want every chart's reviews visible in the list.
+Select the review count to view or post reviews in an anchored panel. Turn on **Expand all reviews** to display reviews across the list.
 
-### Download, install, and delete
+### Download, install, auto-update, and delete
 
-Select **Download and install** on a chart card. The first time, confirm the chart installation folder or select **Change directory**.
+Select **Download and install** on a chart card. The first time, confirm your *Spin Rhythm XD* custom chart folder or select **Change directory**.
 
-Installed charts are marked **Installed**. Select **Install again** to replace one with the listed version. DLC charts use the same install, reinstall, and delete actions; their requirement label can open the relevant Steam page.
+- **Installed** marks charts matching the listed version. Select **Install again** to replace a chart with the listed version.
+- **Local files differ** means the local chart differs from the listed version and may include your own edits. Installing again replaces those local edits; one-click **Delete** is available only for exact matches.
+- **Automatically update installed charts** (in **Settings**) keeps unmodified charts installed by SpinShare Browser up to date automatically without overwriting locally modified charts.
+- **Delete** removes that chart's custom chart, cover, and audio files immediately without touching other charts or Steam DLC files.
 
-**Local files differ** means the local chart differs from the listed version and may contain your own edits. These charts appear in **Installed only** and have a dedicated filter. Installing again replaces those local edits; deletion is available only for an exact match.
+To update SpinShare Browser, run the latest installer. If downloads or installations are active, let them finish and select **Retry**, or select **Cancel** to exit Setup without changing your installation.
 
-If this appears immediately after a download, the chart list may be out of date. The app schedules a data update and checks again when updates are available; you can also select **Update data**.
+### SpinShare account, playlists, profiles, and uploads
 
-When an installed chart shows **Delete**, selecting it immediately and permanently removes that chart's custom chart, cover, and audio files without another confirmation. Other files and Steam DLC files are left untouched. You can select **Delete** on several charts to queue them.
+Sign in from **Settings** to unlock account features inside a dedicated sign-in window (two-factor authentication supported). Your session is stored encrypted on this PC only, and browsing or installing works without signing in.
 
-Installation status refreshes automatically when you return to the app. A completed chart updates without waiting for other queued downloads or installations.
+- **Playlists**: save charts to playlists from any card, view a playlist in a floating chart browser without losing your current filters, or sync missing charts in a playlist to the game in one click.
+- **User profiles**: select any charter name or review author to browse their charts, playlists, reviews, and SpinPlays.
+- **Notifications & uploads**: check unread notifications from the top bar, upload `.zip` chart backups, and manage your own charts.
 
-If a check fails, the last confirmed state stays visible with a retry action. After an interrupted installation, the app tries to recover the files. If recovery needs attention, close apps using those files and retry the installation check; recovery backups are kept.
+### Background running and settings
 
-To update SpinShare Browser, run the latest installer. If downloads or installations are still active, let them finish and then select **Retry**. **Cancel** exits this setup without applying the update.
+Chart data is synced locally and refreshed automatically in the background when needed; manual **Sync chart library** is available whenever you want to refresh immediately.
 
-### Data updates and background running
-
-The app keeps chart data locally and synchronizes it automatically, so manual updates are usually unnecessary. If the list appears outdated, select **Update data**.
-
-When closing the window, choose whether to quit or keep the app in the system tray. Language, chart installation folder, and close behavior can be changed in **Settings**.
+When closing the window, choose whether to quit or minimize to the system tray. Language, close behavior, install folder, automatic chart updates, and account sign-in are all managed in **Settings**.
 
 ## Upgrade and uninstall
 
-Running Setup again states on its Welcome page that it will overwrite and update the installed SpinShare Browser while keeping its settings. Locally installed charts remain unchanged. Uninstall through **Windows Settings → Apps** or **Control Panel → Programs and Features**. Uninstalling removes the app, its settings, and its cache. Downloaded and installed charts and the shared WebView2 Runtime are kept.
+Running Setup over an existing installation updates SpinShare Browser in place while keeping your settings and locally installed charts untouched. Uninstall through **Windows Settings → Apps** or **Control Panel → Programs and Features**. Uninstalling removes the app, its settings, and its cache while keeping your charts and the shared WebView2 Runtime.
 
-The default installation folder is `%LOCALAPPDATA%\Programs\SpinShareBrowser`; settings and embedded browser data use `%LOCALAPPDATA%\SpinShareBrowser`. Charts stay in the selected game directory.
+The default installation folder is `%LOCALAPPDATA%\Programs\SpinShareBrowser`; settings and embedded browser data live in `%LOCALAPPDATA%\SpinShareBrowser`. Charts remain in your selected game folder.
 
 ## License
 

@@ -1,0 +1,128 @@
+@layer layout {
+  .container {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .virtualList {
+    position: relative;
+    width: 100%;
+  }
+
+  .virtualRow {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    padding-bottom: 14px;
+  }
+
+  .staticRow {
+    margin-bottom: 14px;
+  }
+
+  .emptyStage {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 240px;
+    padding: 40px 20px;
+    text-align: center;
+  }
+
+  .emptyText {
+    font-size: var(--type-body);
+    color: var(--muted);
+  }
+
+  .pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    padding: 6px 0;
+  }
+
+  .pagerLeft,
+  .pagerRight {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .perPageLabel,
+  .pageSummary {
+    font-size: var(--type-meta);
+    color: var(--muted);
+  }
+
+  .pageNumbers {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .pageBtn,
+  .navBtn {
+    min-width: 34px;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: var(--radius-control);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--text-secondary);
+    font-size: var(--type-control);
+    font-weight: var(--weight-semibold);
+  }
+
+  .pageBtn:hover:not(:disabled),
+  .navBtn:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .pageBtn:disabled,
+  .navBtn:disabled {
+    background: var(--disabled-bg);
+    color: var(--disabled-text);
+    cursor: not-allowed;
+  }
+
+  .pageActive {
+    background: var(--pink);
+    border-color: var(--pink);
+    color: #201018;
+  }
+
+  .ellipsis {
+    padding: 0 4px;
+    color: var(--text-quiet);
+  }
+
+  .jumpForm {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .jumpInput {
+    width: 64px;
+    height: 34px;
+    padding: 0 8px;
+    border-radius: var(--radius-control);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-size: var(--type-control);
+  }
+
+  .loadMoreWrap {
+    display: flex;
+    justify-content: center;
+    padding: 8px 0;
+  }
+}

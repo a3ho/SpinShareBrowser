@@ -16,7 +16,7 @@ web
 
 ## Operating Context
 
-Python 提供本地服务及谱面下载、安装和删除功能，WebView2 承载 HTML/CSS/JavaScript 界面。2.0.0 已确立为当前正式产品基线；现有中英文界面、窗口控制、设置、本地安全策略和完整交互均在这套架构中继续维护，无需重新选择框架。
+由零 CGO 的 Go 1.27 + Wails v3（WebView2）单二进制宿主提供本地谱面引擎、下载、2PC 原子安装、删除与隔离登录能力，内嵌 React 19 + TypeScript + Vite 6 前端。现有视觉令牌、中英文界面、窗口控制、设置、本地安全策略和完整交互均在 v3.0.0 架构中延续维护。
 
 ## Capabilities and Constraints
 

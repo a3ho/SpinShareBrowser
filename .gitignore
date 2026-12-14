@@ -1,10 +1,13 @@
 # Build, test, and runtime outputs
-build/
-dist/
-.qa/
-tmp/
-output/
+/build/
+/dist/
+/.qa/
+/tmp/
+/output/
 *.log
+/rsrc_*.syso
+/frontend/dist/*
+!/frontend/dist/.gitkeep
 
 # Virtual environments & caches
 .venv/

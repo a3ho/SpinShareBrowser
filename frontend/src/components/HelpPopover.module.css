@@ -1,0 +1,32 @@
+@layer components {
+  .trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    color: var(--muted);
+    transition: color var(--motion-feedback) var(--ease-standard),
+      background var(--motion-feedback) var(--ease-standard);
+  }
+
+  .trigger:hover,
+  .trigger:focus-visible {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+
+  .content {
+    z-index: var(--z-popover);
+    max-width: min(320px, calc(100vw - 24px));
+    padding: 12px 14px;
+    border-radius: var(--radius);
+    background: var(--surface-elevated);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-menu);
+    color: var(--text-secondary);
+    font-size: var(--type-control);
+    line-height: 1.5;
+  }
+}

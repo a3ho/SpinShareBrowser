@@ -1,0 +1,123 @@
+@layer overlays {
+  .overlay {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-modal);
+    background: #000000a6;
+  }
+
+  .dialog {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: var(--z-modal);
+    width: min(560px, calc(100vw - 32px));
+    max-height: calc(100dvh - 48px);
+    overflow-y: auto;
+    padding: 20px 22px;
+    border-radius: var(--radius-dialog);
+    background: var(--surface-dialog);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-dialog);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .title {
+    font-family: var(--font-display);
+    font-size: var(--type-subtitle);
+    font-weight: var(--weight-display);
+    color: var(--text);
+  }
+
+  .closeBtn {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--surface);
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .label {
+    font-size: var(--type-meta);
+    color: var(--muted);
+    font-weight: var(--weight-semibold);
+  }
+
+  .zipRow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .fileName {
+    font-size: var(--type-control);
+    color: var(--text-secondary);
+    word-break: break-all;
+  }
+
+  .input,
+  .textarea {
+    padding: 8px 10px;
+    border-radius: var(--radius-control);
+    background: var(--surface-input);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-size: var(--type-body);
+  }
+
+  .twoCol {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+
+  .checkbox {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--type-control);
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .errorText {
+    font-size: var(--type-control);
+    color: var(--error);
+  }
+
+  .successText {
+    font-size: var(--type-control);
+    color: var(--green);
+  }
+
+  .footer {
+    display: flex;
+    justify-content: flex-end;
+    padding-top: 6px;
+  }
+}

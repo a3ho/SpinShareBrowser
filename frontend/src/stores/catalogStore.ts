@@ -1,0 +1,205 @@
+import { create } from 'zustand';
+import {
+  getBridge,
+  type CatalogProgress,
+  type CatalogStatus,
+  type SyncResult,
+} from '../lib/bridge';
+import { parseRawChart, type ChartItem } from '../lib/chartModel';
+
+export interface SyncToast {
+  id: number;
+  kind: 'info' | 'success' | 'error';
+  message: string;
+}
+
+interface CatalogStoreState {
+  charts: ChartItem[];
+  byId: Record<number, ChartItem>;
+  byRef: Record<string, ChartItem>;
+  status: CatalogStatus | null;
+  progress: CatalogProgress;
+  syncing: boolean;
+  startupOpen: boolean;
+  startupMode: 'loading' | 'success' | 'error';
+  startupIsFirst: boolean;
+  startupErrorCode: string;
+  toast: SyncToast | null;
+
+  loadFromBackend: () => Promise<CatalogStatus>;
+  setProgress: (p: CatalogProgress) => void;
+  setStatus: (st: CatalogStatus) => void;
+  runStartupSync: () => Promise<void>;
+  dismissStartupWithLocal: () => void;
+  syncManual: (fromStartup?: boolean) => Promise<SyncResult>;
+  syncAutomatic: (afterInstall: boolean) => Promise<SyncResult>;
+  showToast: (kind: SyncToast['kind'], message: string) => void;
+  clearToast: () => void;
+  removeChartLocally: (songId: number) => void;
+}
+
+const defaultProgress: CatalogProgress = {
+  inProgress: false,
+  channel: '',
+  phase: 'idle',
+  bytesReceived: 0,
+  contentLength: -1,
+};
+
+let toastSeq = 0;
+
+function indexCharts(rawList: unknown[]): {
+  charts: ChartItem[];
+  byId: Record<number, ChartItem>;
+  byRef: Record<string, ChartItem>;
+} {
+  const charts: ChartItem[] = [];
+  const byId: Record<number, ChartItem> = {};
+  const byRef: Record<string, ChartItem> = {};
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const parsed = parseRawChart(item as Record<string, unknown>);
+    if (!parsed) continue;
+    charts.push(parsed);
+    byId[parsed.id] = parsed;
+    if (parsed.fileReference) {
+      byRef[parsed.fileReference.toLowerCase()] = parsed;
+    }
+  }
+  return { charts, byId, byRef };
+}
+
+export const useCatalogStore = create<CatalogStoreState>((set, get) => ({
+  charts: [],
+  byId: {},
+  byRef: {},
+  status: null,
+  progress: defaultProgress,
+  syncing: false,
+  startupOpen: false,
+  startupMode: 'loading',
+  startupIsFirst: false,
+  startupErrorCode: '',
+  toast: null,
+
+  loadFromBackend: async () => {
+    const payload = await getBridge().getCatalog();
+    const { charts, byId, byRef } = indexCharts(payload.charts ?? []);
+    set({
+      charts,
+      byId,
+      byRef,
+      status: payload.status,
+      progress: payload.status?.progress ?? defaultProgress,
+    });
+    return payload.status;
+  },
+
+  setProgress: (p) => set({ progress: p, syncing: p.inProgress }),
+  setStatus: (st) => set({ status: st, progress: st.progress ?? defaultProgress }),
+
+  runStartupSync: async () => {
+    const st = get().status;
+    if (!st || (!st.hasData && !st.stale)) {
+      if (st && st.hasData && !st.stale) return;
+    }
+    if (st && st.hasData && !st.stale) return;
+
+    const isFirst = !st || !st.hasData;
+    set({
+      startupOpen: true,
+      startupMode: 'loading',
+      startupIsFirst: isFirst,
+      startupErrorCode: '',
+      syncing: true,
+    });
+
+    const res = await getBridge().syncCatalogAutomatic(false);
+    set({ status: res.status, syncing: false });
+
+    if (res.outcome === 'updated' || res.outcome === 'unchanged' || res.outcome === 'fresh') {
+      await get().loadFromBackend();
+      set({ startupMode: 'success' });
+      const delay = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 320 : 620;
+      window.setTimeout(() => {
+        set({ startupOpen: false });
+      }, delay);
+      return;
+    }
+
+    if (res.outcome === 'manual_cooldown' || res.outcome === 'backoff') {
+      // If we have local data already, let the user browse immediately.
+      if (res.status.hasData) {
+        set({ startupOpen: false });
+        return;
+      }
+      set({ startupMode: 'error', startupErrorCode: res.errorCode || 'charts_rate_limited' });
+      return;
+    }
+
+    set({
+      startupMode: 'error',
+      startupErrorCode: res.errorCode || 'charts_network_error',
+    });
+  },
+
+  dismissStartupWithLocal: () => {
+    if (get().status?.hasData) {
+      set({ startupOpen: false });
+    }
+  },
+
+  syncManual: async (fromStartup = false) => {
+    set({ syncing: true });
+    if (fromStartup) {
+      set({ startupOpen: true, startupMode: 'loading', startupErrorCode: '' });
+    }
+    const res = await getBridge().syncCatalogManual();
+    set({ status: res.status, syncing: false });
+
+    if (res.outcome === 'updated' || res.outcome === 'unchanged') {
+      await get().loadFromBackend();
+      if (fromStartup) {
+        set({ startupMode: 'success' });
+        window.setTimeout(() => set({ startupOpen: false }), 500);
+      }
+    } else if (fromStartup) {
+      set({
+        startupMode: 'error',
+        startupErrorCode: res.errorCode || 'charts_network_error',
+      });
+    }
+    return res;
+  },
+
+  syncAutomatic: async (afterInstall) => {
+    set({ syncing: true });
+    const res = await getBridge().syncCatalogAutomatic(afterInstall);
+    set({ status: res.status, syncing: false });
+    if (res.outcome === 'updated' || res.outcome === 'unchanged') {
+      await get().loadFromBackend();
+    }
+    return res;
+  },
+
+  showToast: (kind, message) => {
+    const id = ++toastSeq;
+    set({ toast: { id, kind, message } });
+  },
+
+  clearToast: () => set({ toast: null }),
+
+  removeChartLocally: (songId) =>
+    set((s) => {
+      const target = s.byId[songId];
+      if (!target) return s;
+      const nextCharts = s.charts.filter((c) => c.id !== songId);
+      const nextById = { ...s.byId };
+      delete nextById[songId];
+      const nextByRef = { ...s.byRef };
+      if (target.fileReference) {
+        delete nextByRef[target.fileReference.toLowerCase()];
+      }
+      return { charts: nextCharts, byId: nextById, byRef: nextByRef };
+    }),
+}));

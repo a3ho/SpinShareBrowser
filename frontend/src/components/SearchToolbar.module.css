@@ -1,0 +1,396 @@
+@layer components {
+  .wrapper {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .searchRow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .searchField {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 48px;
+    padding: 0 10px 0 14px;
+    border-radius: var(--radius-search);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    transition: border-color var(--motion-feedback) var(--ease-standard);
+  }
+
+  .searchField:focus-within {
+    border-color: var(--focus-ring);
+  }
+
+  .searchIcon {
+    display: inline-flex;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  .searchInput {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    background: transparent;
+    border: 0;
+    color: var(--text);
+    font-size: var(--type-body);
+  }
+
+  .searchInput::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+  }
+
+  .searchInput::placeholder {
+    color: var(--text-quiet);
+  }
+
+  .clearBtn {
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-chip);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+  }
+
+  .clearBtn:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .addTagBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 48px;
+    padding: 0 14px;
+    border-radius: var(--radius-search);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--text-secondary);
+    font-size: var(--type-control);
+    font-weight: var(--weight-semibold);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .addTagBtn:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .scopeRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+  }
+
+  .scopePills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .scopeBtn {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-chip);
+    background: #ffffff07;
+    border: 1px solid transparent;
+    color: var(--muted);
+    font-size: var(--type-meta);
+    font-weight: var(--weight-semibold);
+    transition: background var(--motion-feedback) var(--ease-standard),
+      color var(--motion-feedback) var(--ease-standard);
+  }
+
+  .scopeBtn:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .scopeActive {
+    background: var(--pink-soft);
+    border-color: #eb5ba148;
+    color: var(--pink-tag-text);
+  }
+
+  .uploaderNote {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: var(--type-meta);
+    color: var(--text-quiet);
+  }
+
+  .uploaderStatus {
+    color: var(--muted);
+  }
+
+  .inlineRetry {
+    color: var(--pink);
+    text-decoration: underline;
+    font-size: var(--type-meta);
+    font-weight: var(--weight-semibold);
+  }
+
+  .stickyTagBar {
+    position: sticky;
+    top: var(--top);
+    z-index: var(--z-sticky-tags);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: var(--radius);
+    background: #17181ee8;
+    border: 1px solid var(--line-strong);
+    backdrop-filter: blur(8px);
+  }
+
+  .stickyLabel {
+    font-size: var(--type-meta);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .selectedTagList {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .selectedTagChip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: var(--radius-chip);
+    background: var(--pink-tag-bg);
+    color: var(--pink-tag-text);
+    font-size: var(--type-meta);
+    font-weight: var(--weight-semibold);
+  }
+
+  .selectedTagChip:hover {
+    filter: brightness(1.12);
+  }
+
+  .stickyAddBtn {
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-chip);
+    background: var(--surface);
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .clearTagsBtn {
+    font-size: var(--type-meta);
+    font-weight: var(--weight-semibold);
+    color: var(--muted);
+    padding: 4px 8px;
+    border-radius: var(--radius-chip);
+    white-space: nowrap;
+  }
+
+  .clearTagsBtn:hover {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+
+  .tagPopover {
+    z-index: var(--z-popover);
+    width: min(360px, calc(100vw - 24px));
+    padding: 10px;
+    border-radius: var(--radius);
+    background: var(--surface-elevated);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-popover);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .tagSearchInput {
+    height: 36px;
+    padding: 0 10px;
+    border-radius: var(--radius-control);
+    background: var(--surface-input);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-size: var(--type-control);
+  }
+
+  .tagCandidateList {
+    max-height: 260px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .tagCandidate {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 10px;
+    border-radius: var(--radius-chip);
+    font-size: var(--type-control);
+    color: var(--text);
+    text-align: left;
+  }
+
+  .tagCandidate:hover,
+  .tagCandidateActive {
+    background: var(--surface-hover);
+  }
+
+  .tagCount {
+    font-size: var(--type-meta);
+    color: var(--muted);
+  }
+
+  .tagEmpty {
+    padding: 14px;
+    text-align: center;
+    font-size: var(--type-control);
+    color: var(--muted);
+  }
+
+  .resultToolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px 18px;
+    padding-top: 4px;
+  }
+
+  .toolbarFields {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px 14px;
+  }
+
+  .fieldGroup {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .fieldLabel {
+    font-size: var(--type-meta);
+    color: var(--muted);
+    line-height: var(--leading-ui);
+  }
+
+  .fieldDivider {
+    width: 1px;
+    height: 36px;
+    background: var(--line);
+    align-self: flex-end;
+  }
+
+  .toolbarRight {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+    padding-bottom: 4px;
+  }
+
+  .switchWrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .switchRoot {
+    width: 36px;
+    height: 20px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    position: relative;
+    transition: background var(--motion-standard) var(--ease-standard);
+  }
+
+  .switchRoot[data-state='checked'] {
+    background: var(--pink);
+    border-color: var(--pink);
+  }
+
+  .switchThumb {
+    display: block;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--text);
+    transform: translateX(2px);
+    transition: transform var(--motion-standard) var(--ease-out);
+  }
+
+  .switchRoot[data-state='checked'] .switchThumb {
+    transform: translateX(18px);
+    background: #1b0e15;
+  }
+
+  .switchLabel {
+    font-size: var(--type-control);
+    font-weight: var(--weight-semibold);
+    color: var(--text-secondary);
+  }
+
+  .resultsCount {
+    font-size: var(--type-meta);
+    color: var(--muted);
+  }
+
+  .installFeedback {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: var(--type-control);
+    color: var(--muted);
+  }
+
+  .errorText {
+    color: var(--error);
+  }
+
+  @media (max-width: 680px) {
+    .searchField,
+    .addTagBtn {
+      height: 44px;
+    }
+
+    .stickyLabel {
+      display: none;
+    }
+
+    .fieldDivider {
+      display: none;
+    }
+  }
+}

@@ -44,14 +44,12 @@ def replace_once(source, pattern, replacement):
 
 def fixture_source(source, *, negative):
     source = replace_once(source, r"^SetupIconFile=.*?$", "SetupIconFile=" + str(ROOT / "assets/spinshare-browser.ico"))
-    source = replace_once(source, r"^\[Tasks\].*?(?=^\[Files\])", "")
+    source = replace_once(source, r"^\[Tasks\].*?(?=^\[InstallDelete\])", "")
     source = replace_once(source, r"^\[Icons\].*?(?=^\[Code\])", "")
-    source = replace_once(source, r"^UninstallLogMode=.*?$", "Uninstallable=no\nCreateUninstallRegKey=no\nUsePreviousAppDir=no\nUsePreviousLanguage=no\nUsePreviousTasks=no")
+    source = replace_once(source, r"^UninstallLogMode=.*?$", "Uninstallable=no\nCreateUninstallRegKey=no\nUsePreviousAppDir=no\nUsePreviousLanguage=no\nUsePreviousTasks=no\nDirExistsWarning=no")
     # Avoid duplicate Setup keys while retaining the explicit isolated overrides.
     for key in ("UsePreviousAppDir", "UsePreviousLanguage", "UsePreviousTasks"):
         source = source.replace(key + "=yes\n", "")
-    source = replace_once(source, r"^function DotNetAvailable: Boolean;.*?(?=^function WebView2VersionSupported)",
-                          "function DotNetAvailable: Boolean;\nbegin\n  Result := True;\nend;\n\n")
     source = replace_once(source, r"^function WebView2Available: Boolean;.*?(?=^function DetectExistingInstallInRoot)",
                           "function WebView2Available: Boolean;\nbegin\n  Result := True;\nend;\n\n")
     if negative:
@@ -327,7 +325,7 @@ def main():
     require(not work.exists(), "Use a fresh test directory")
     require(args.compiler.is_file(), "Inno compiler is unavailable")
     work.mkdir(parents=True)
-    source = (ROOT / "scripts/windows.iss").read_text(encoding="utf-8")
+    source = (ROOT / "packaging/windows.iss").read_text(encoding="utf-8")
     (work / "production-source.iss").write_text(source, encoding="utf-8")
     results = []
     scenarios = [(language + "-" + action, action, language, False)
@@ -337,6 +335,10 @@ def main():
     for scenario, action, language, negative in scenarios:
         directory = work / scenario
         setup = build_fixture(directory, args.compiler, source, negative)
+        if action == "retry":
+            legacy_sub = directory / "app" / "_internal" / "nested"
+            legacy_sub.mkdir(parents=True, exist_ok=True)
+            (legacy_sub / "legacy-v2.pyd").write_bytes(b"legacy v2 runtime")
         fixture = PrivateSetup(setup, directory, language)
         try:
             exit_code = fixture.exercise(action)
@@ -353,7 +355,9 @@ def main():
             else:
                 require(passed, "Cancellation failed: Setup continued or wrote application files")
         else:
-            passed = exit_code == 0 and installed and calls == ["prepare:10", "prepare:0"]
+            legacy_cleaned = not (directory / "app" / "_internal").exists()
+            passed = exit_code == 0 and installed and legacy_cleaned and calls == ["prepare:10", "prepare:0"]
+            require(legacy_cleaned, "Legacy _internal directory was not deleted during upgrade (possible self-lock)")
             require(passed, "Retry did not finish the isolated installation")
         results.append({"scenario": scenario, "language": language, "action": action,
                         "exitCode": exit_code, "installed": installed, "calls": calls,

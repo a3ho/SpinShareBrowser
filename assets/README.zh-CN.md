@@ -7,5 +7,4 @@
 - `spinshare-browser.svg`：原创矢量源码。
 - `spinshare-browser.png`：基于矢量源码渲染的 1024×1024 高清图稿。
 - `spinshare-browser-favicon.png`：128×128 页面与顶栏图标。
-- `spinshare-browser.ico`：多分辨率 Windows 图标（16/20/24/32/40/48/64/96/128/256 px）。
-- `windows-version.txt`：Windows 可执行文件版本资源定义。
+- `spinshare-browser.ico`：多分辨率 Windows 图标（16/20/24/32/40/48/64/96/128/256 px），由 `packaging/build` 嵌入 `SpinShareBrowser.exe`。

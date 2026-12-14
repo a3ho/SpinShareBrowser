@@ -1,0 +1,266 @@
+@layer components {
+  .view {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 22px 24px;
+    border-radius: var(--radius);
+    border: 1px solid var(--line-strong);
+    flex-wrap: wrap;
+  }
+
+  .bannerLeft {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .avatar,
+  .avatarFallback {
+    width: 72px;
+    height: 72px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    border: 2px solid #ffffff26;
+  }
+
+  .avatar {
+    object-fit: cover;
+  }
+
+  .avatarFallback {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface);
+    color: var(--text);
+    font-size: 26px;
+    font-weight: 700;
+  }
+
+  .identity {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .nameRow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .username {
+    font-family: var(--font-display);
+    font-size: 22px;
+    font-weight: var(--weight-display);
+    color: var(--text);
+  }
+
+  .verifiedBadge {
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--green-pill-bg);
+    border: 1px solid var(--green-pill-border);
+    color: var(--green);
+    font-size: var(--type-micro);
+    font-weight: var(--weight-semibold);
+  }
+
+  .patreonBadge {
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--patreon-bg);
+    color: var(--patreon-text);
+    font-size: var(--type-micro);
+    font-weight: var(--weight-semibold);
+  }
+
+  .pronouns {
+    font-size: var(--type-meta);
+    color: var(--text-secondary);
+  }
+
+  .bannerActions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .closeBtn {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: #141519cc;
+    border: 1px solid var(--line-strong);
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .closeBtn:hover {
+    background: var(--surface-hover);
+  }
+
+  .tabsRoot {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .tabsList {
+    display: flex;
+    gap: 6px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 8px;
+    flex-wrap: wrap;
+  }
+
+  .tabTrigger {
+    height: 34px;
+    padding: 0 14px;
+    border-radius: var(--radius-control);
+    color: var(--muted);
+    font-size: var(--type-control);
+    font-weight: var(--weight-semibold);
+  }
+
+  .tabTrigger:hover {
+    color: var(--text);
+    background: var(--surface);
+  }
+
+  .tabTrigger[data-state='active'] {
+    background: var(--pink-soft);
+    color: var(--pink-tag-text);
+  }
+
+  .tabPanel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .cardStack,
+  .rowList {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .itemRow,
+  .reviewRowBtn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-radius: var(--radius);
+    background: var(--card);
+    border: 1px solid var(--line);
+  }
+
+  .reviewRowBtn {
+    flex-direction: column;
+    align-items: stretch;
+    text-align: left;
+  }
+
+  .reviewRowBtn:hover {
+    background: var(--card-hover);
+  }
+
+  .reviewRowTop {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .reviewExcerpt {
+    font-size: var(--type-body);
+    color: var(--text-secondary);
+    line-height: var(--leading-reading);
+  }
+
+  .rowThumb,
+  .rowThumbFallback {
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-chip);
+    flex-shrink: 0;
+  }
+
+  .rowThumb {
+    object-fit: cover;
+  }
+
+  .rowThumbFallback {
+    background: linear-gradient(135deg, #101114, var(--pink));
+  }
+
+  .rowInfo {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .rowTitle {
+    font-size: var(--type-body);
+    font-weight: var(--weight-semibold);
+    color: var(--text);
+  }
+
+  .rowMeta {
+    font-size: var(--type-meta);
+    color: var(--muted);
+  }
+
+  .rowActions {
+    display: flex;
+    gap: 8px;
+  }
+
+  .pillGood,
+  .pillBad {
+    padding: 2px 7px;
+    border-radius: var(--radius-badge);
+    font-size: var(--type-micro);
+    font-weight: var(--weight-semibold);
+  }
+
+  .pillGood {
+    background: var(--green-pill-bg);
+    color: var(--green);
+  }
+
+  .pillBad {
+    background: var(--error-pill-bg);
+    color: var(--error);
+  }
+
+  .stateMsg {
+    padding: 32px;
+    text-align: center;
+    color: var(--muted);
+  }
+
+  .errorMsg {
+    padding: 32px;
+    text-align: center;
+    color: var(--error);
+  }
+}

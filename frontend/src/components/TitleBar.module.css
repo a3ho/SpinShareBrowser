@@ -1,0 +1,317 @@
+@layer layout {
+  .topbar {
+    position: fixed;
+    inset: 0 0 auto 0;
+    height: var(--top);
+    z-index: var(--z-topbar);
+    display: grid;
+    grid-template-columns: minmax(max-content, 1fr) minmax(200px, min(760px, 52vw)) minmax(max-content, 1fr);
+    align-items: center;
+    gap: 16px;
+    padding: 0 24px;
+    background: var(--sidebar);
+    border-bottom: 1px solid var(--line);
+    --wails-draggable: drag;
+  }
+
+  .customChrome {
+    padding-right: 0;
+  }
+
+  .noDrag {
+    --wails-draggable: no-drag;
+  }
+
+  .left {
+    display: flex;
+    align-items: center;
+    position: relative;
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    --wails-draggable: no-drag;
+    user-select: none;
+  }
+
+  .brandIcon {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius-cover);
+    flex-shrink: 0;
+    transition: opacity var(--motion-feedback) var(--ease-standard);
+  }
+
+  .iconHidden {
+    opacity: 0;
+  }
+
+  .brandName {
+    font-family: var(--font-display);
+    font-size: 18px;
+    font-weight: var(--weight-display);
+    line-height: 1.15;
+    letter-spacing: -0.28px;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .backToTop {
+    position: fixed;
+    left: 20px;
+    top: 11px;
+    width: 42px;
+    height: 42px;
+    z-index: var(--z-back-to-top);
+    border-radius: var(--radius-cover);
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    pointer-events: none;
+    --wails-draggable: no-drag;
+    transition: opacity var(--motion-feedback) var(--ease-standard),
+      background var(--motion-feedback) var(--ease-standard);
+  }
+
+  .backToTopVisible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .backToTop:hover {
+    background: var(--surface-hover);
+  }
+
+  .center {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+  }
+
+  .right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding-left: 24px;
+  }
+
+  .actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    --wails-draggable: no-drag;
+  }
+
+  .accountChip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 34px;
+    padding: 0 10px 0 6px;
+    border-radius: var(--radius-pill);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-size: var(--type-control);
+    font-weight: var(--weight-semibold);
+    max-width: 160px;
+    transition: background var(--motion-feedback) var(--ease-standard);
+  }
+
+  .accountChip:hover {
+    background: var(--surface-hover);
+  }
+
+  .avatar,
+  .avatarFallback {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .avatar {
+    object-fit: cover;
+  }
+
+  .avatarFallback {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(135deg, #2d303c, var(--pink));
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .username {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .accountMenu {
+    z-index: var(--z-popover);
+    min-width: 180px;
+    padding: 6px;
+    border-radius: var(--radius);
+    background: var(--surface-elevated);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-menu);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .menuItem {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: var(--radius-chip);
+    text-align: left;
+    font-size: var(--type-control);
+    color: var(--text);
+    transition: background var(--motion-feedback) var(--ease-standard);
+  }
+
+  .menuItem:hover {
+    background: var(--surface-hover);
+  }
+
+  .menuDanger {
+    color: var(--error);
+  }
+
+  .menuDivider {
+    height: 1px;
+    background: var(--line);
+    margin: 4px 0;
+  }
+
+  .settingsBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 11px;
+    border-radius: var(--radius-control);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--text-secondary);
+    font-size: var(--type-control);
+    font-weight: var(--weight-semibold);
+    transition: background var(--motion-feedback) var(--ease-standard),
+      color var(--motion-feedback) var(--ease-standard);
+  }
+
+  .settingsBtn:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .windowControls {
+    display: inline-flex;
+    align-items: stretch;
+    height: var(--top);
+    margin-left: 4px;
+    --wails-draggable: no-drag;
+  }
+
+  .winBtn {
+    width: 46px;
+    height: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+    transition: background var(--motion-feedback) var(--ease-standard),
+      color var(--motion-feedback) var(--ease-standard);
+  }
+
+  .winBtn:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .winClose:hover {
+    background: var(--close-hover);
+    color: #fff;
+  }
+
+  /* Scoped CSS Module rule: hides ONLY .settingsLabel at <=1000px without ever touching avatars or notification dots! */
+  @media (max-width: 1000px) {
+    .topbar {
+      padding: 0 16px;
+      gap: 10px;
+    }
+
+    .customChrome {
+      padding-right: 0;
+    }
+
+    .brandName {
+      font-size: var(--type-brand-medium);
+    }
+
+    .settingsLabel {
+      display: none;
+    }
+
+    .settingsBtn {
+      padding: 0 9px;
+    }
+
+    .winBtn {
+      width: 32px;
+    }
+  }
+
+  @media (max-width: 680px) {
+    .topbar {
+      padding: 0 10px;
+      gap: 8px;
+      grid-template-columns: auto 1fr auto;
+    }
+
+    .customChrome {
+      padding-right: 0;
+    }
+
+    .brandIcon {
+      width: 29px;
+      height: 29px;
+    }
+
+    .brandName {
+      font-size: var(--type-compact-title);
+    }
+
+    .backToTop {
+      left: 7px;
+      top: 9px;
+      width: 40px;
+      height: 40px;
+    }
+
+    .right {
+      padding-left: 0;
+    }
+
+    .username {
+      display: none;
+    }
+
+    .accountChip {
+      padding: 0 6px;
+    }
+  }
+}

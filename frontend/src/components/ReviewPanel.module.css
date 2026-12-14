@@ -1,0 +1,353 @@
+@layer overlays {
+  .toggleBtn,
+  .toggleStatic {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 8px;
+    border-radius: var(--radius-chip);
+    background: #ffffff05;
+    border: 1px solid var(--line);
+    color: #b6bac7;
+    font-size: var(--type-meta);
+    font-weight: var(--weight-semibold);
+    transition: background var(--motion-feedback) var(--ease-standard),
+      color var(--motion-feedback) var(--ease-standard);
+  }
+
+  .toggleBtn:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .toggleZeroDisabled {
+    cursor: default;
+    opacity: 0.72;
+  }
+
+  .chevron {
+    display: inline-flex;
+    transition: transform var(--motion-standard) var(--ease-out);
+  }
+
+  .chevronOpen {
+    transform: rotate(180deg);
+  }
+
+  .popoverContent {
+    z-index: var(--z-popover);
+    width: min(680px, calc(100vw - 24px));
+    max-height: min(560px, calc(100dvh - 100px));
+    border-radius: var(--radius);
+    background: var(--surface-reading);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-reading);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .popoverInner {
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+    flex: 1;
+  }
+
+  .pinnedInner {
+    margin-top: 12px;
+    padding: 13px 20px 16px;
+    background: #ffffff03;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+  }
+
+  .panelHeader {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .headerMeta {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .contextTitle {
+    font-size: var(--type-context);
+    font-weight: var(--weight-semibold);
+    color: var(--text);
+  }
+
+  .summaryText {
+    font-size: var(--type-meta);
+    color: var(--muted);
+  }
+
+  .refreshBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: var(--radius-chip);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--text-secondary);
+    font-size: var(--type-meta);
+    font-weight: var(--weight-semibold);
+  }
+
+  .refreshBtn:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .refreshBtn:disabled {
+    color: var(--disabled-text);
+    cursor: not-allowed;
+  }
+
+  .composeBox {
+    padding: 10px 12px;
+    border-radius: var(--radius-cover);
+    background: var(--surface-row);
+    border: 1px solid var(--line);
+  }
+
+  .composeHint {
+    font-size: var(--type-control);
+    color: var(--muted);
+  }
+
+  .myReviewsRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .myReviewBadge {
+    font-size: var(--type-meta);
+    font-weight: var(--weight-semibold);
+    color: var(--green);
+  }
+
+  .deleteReviewBtn {
+    padding: 5px 10px;
+    border-radius: var(--radius-chip);
+    background: var(--error-pill-bg);
+    border: 1px solid var(--error-pill-border);
+    color: var(--error);
+    font-size: var(--type-meta);
+    font-weight: var(--weight-semibold);
+  }
+
+  .composeForm {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .recGroup {
+    display: flex;
+    gap: 8px;
+  }
+
+  .recPill {
+    padding: 5px 11px;
+    border-radius: var(--radius-chip);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--muted);
+    font-size: var(--type-meta);
+    font-weight: var(--weight-semibold);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .recGood {
+    background: var(--green-pill-bg);
+    border-color: var(--green-pill-border);
+    color: var(--green);
+  }
+
+  .recBad {
+    background: var(--error-pill-bg);
+    border-color: var(--error-pill-border);
+    color: var(--error);
+  }
+
+  .textarea {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: var(--radius-control);
+    background: var(--surface-input);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-size: var(--type-body);
+    line-height: var(--leading-reading);
+    resize: vertical;
+  }
+
+  .composeActions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+  }
+
+  .scrollList {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-right: 4px;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .inlineList {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .reviewItem {
+    display: grid;
+    grid-template-columns: minmax(140px, 190px) 1fr;
+    gap: 8px 16px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+
+  .reviewItem:first-child {
+    border-top: 0;
+    padding-top: 0;
+  }
+
+  .reviewAuthorCol {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .authorBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    text-align: left;
+    color: var(--text);
+    font-size: var(--type-control);
+    font-weight: var(--weight-semibold);
+  }
+
+  .authorBtn:hover {
+    color: var(--pink);
+  }
+
+  .revAvatar,
+  .revAvatarFallback {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .revAvatar {
+    object-fit: cover;
+  }
+
+  .revAvatarFallback {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface-hover);
+    color: var(--text-secondary);
+    font-size: 11px;
+  }
+
+  .authorName {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .reviewSubMeta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .pillGood,
+  .pillBad {
+    padding: 2px 7px;
+    border-radius: var(--radius-badge);
+    font-size: var(--type-micro);
+    font-weight: var(--weight-semibold);
+  }
+
+  .pillGood {
+    background: var(--green-pill-bg);
+    border: 1px solid var(--green-pill-border);
+    color: var(--green);
+  }
+
+  .pillBad {
+    background: var(--error-pill-bg);
+    border: 1px solid var(--error-pill-border);
+    color: var(--error);
+  }
+
+  .revDate {
+    font-size: var(--type-micro);
+    color: var(--text-quiet);
+  }
+
+  .reviewBody {
+    min-width: 0;
+  }
+
+  .reviewText {
+    font-size: var(--type-body);
+    line-height: var(--leading-reading);
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-width: 72ch;
+    user-select: text;
+  }
+
+  .ratingOnlyText {
+    font-size: var(--type-meta);
+    color: var(--text-quiet);
+    font-style: italic;
+  }
+
+  .stateMsg {
+    font-size: var(--type-control);
+    color: var(--muted);
+  }
+
+  .errorText {
+    font-size: var(--type-control);
+    color: var(--error);
+  }
+
+  @container chart-card (max-width: 460px) {
+    .reviewItem {
+      grid-template-columns: 1fr;
+    }
+  }
+}

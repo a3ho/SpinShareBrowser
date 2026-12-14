@@ -1,0 +1,153 @@
+@layer tokens {
+  :root {
+    color-scheme: dark;
+
+    /* Graphite surfaces */
+    --bg: #101114;
+    --sidebar: #141519;
+    --card: #1c1d22;
+    --card-hover: #202127;
+    --surface: #24262d;
+    --surface-hover: #30323b;
+    --surface-elevated: #2a2b33;
+    --surface-reading: #25262e;
+    --surface-dialog: #202127;
+    --surface-player: #1a1b20;
+    --surface-sync: #1b1c21;
+    --surface-input: #16171c;
+    --surface-row: #1d1e24;
+    --surface-dock: #30303a;
+    --surface-dock-exiting: #3d2d39;
+
+    /* Text & strokes */
+    --text: #f2f3f7;
+    --text-secondary: #c8cbd5;
+    --muted: #adb0bd;
+    --text-quiet: #9296a5;
+    --line: #ffffff12;
+    --line-strong: #ffffff1e;
+
+    /* Semantic accents */
+    --pink: #eb5ba1;
+    --pink-soft: #eb5ba11c;
+    --pink-tag-bg: #613449;
+    --pink-tag-text: #ffd3e8;
+    --focus-ring: #d77aa7;
+    --green: #8bdbb0;
+    --green-surface: #2b3933;
+    --green-surface-hover: #35483e;
+    --green-text: #a8e5c2;
+    --green-pill-bg: #223129;
+    --green-pill-border: #2d4a3a;
+    --error: #ffabb9;
+    --error-pill-bg: #3a252e;
+    --error-pill-border: #4a2e3a;
+    --patreon-bg: #3a3226;
+    --patreon-text: #d8b46a;
+    --close-hover: #c42b32;
+    --disabled-bg: #2a2c33;
+    --disabled-text: #7f8290;
+
+    /* Radii */
+    --radius-badge: 4px;
+    --radius-chip: 6px;
+    --radius-control: 7px;
+    --radius-cover: 8px;
+    --radius-search: 9px;
+    --radius-player: 11px;
+    --radius: 12px;
+    --radius-dialog: 16px;
+    --radius-pill: 999px;
+
+    /* Layout dimensions */
+    --top: 64px;
+    --content-max: 1640px;
+    --content-pad-x: 36px;
+    --content-bottom: 24px;
+
+    /* Typography */
+    --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+    --font-display: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+    --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "Microsoft YaHei UI", monospace;
+
+    --type-micro: 11px;
+    --type-meta: 12px;
+    --type-control: 13px;
+    --type-body: 14px;
+    --type-context: 15px;
+    --type-compact-title: 16px;
+    --type-brand-medium: 17px;
+    --type-subtitle: 18px;
+    --type-title: 20px;
+
+    --weight-regular: 400;
+    --weight-semibold: 600;
+    --weight-display: 700;
+
+    --leading-tight: 1.25;
+    --leading-ui: 1.4;
+    --leading-body: 1.55;
+    --leading-reading: 1.68;
+
+    /* Motion */
+    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+    --ease-standard: cubic-bezier(0.2, 0.7, 0.2, 1);
+    --motion-feedback: 150ms;
+    --motion-standard: 180ms;
+    --motion-panel: 220ms;
+    --motion-expressive: 280ms;
+
+    /* Elevation shadows */
+    --shadow-player: 0 8px 24px #0002;
+    --shadow-dock: 0 10px 36px #0008;
+    --shadow-popover: 0 12px 38px #0009;
+    --shadow-menu: 0 14px 40px #0009;
+    --shadow-reading: 0 16px 44px #0009;
+    --shadow-toast: 0 16px 46px #000a;
+    --shadow-dialog: 0 24px 80px #0009;
+    --shadow-sync: 0 28px 90px #000c;
+
+    /* Z-index hierarchy */
+    --z-disclosure: 12;
+    --z-card-active: 20;
+    --z-sticky-tags: 25;
+    --z-shortcut-hint: 29;
+    --z-topbar: 30;
+    --z-back-to-top: 35;
+    --z-dock: 40;
+    --z-banner: 45;
+    --z-popover: 60;
+    --z-toast: 70;
+    --z-select: 80;
+    --z-modal: 90;
+    --z-flight: 1000;
+  }
+
+  @media (min-width: 1900px) {
+    :root {
+      --content-pad-x: 48px;
+    }
+  }
+
+  @media (max-width: 1100px) {
+    :root {
+      --content-pad-x: 26px;
+    }
+  }
+
+  @media (max-width: 1000px) {
+    :root {
+      --content-pad-x: 22px;
+      --content-bottom: 22px;
+    }
+  }
+
+  @media (max-width: 680px) {
+    :root {
+      --top: 58px;
+      --content-pad-x: 14px;
+      --content-bottom: 18px;
+    }
+  }
+}

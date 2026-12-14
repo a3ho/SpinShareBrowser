@@ -167,7 +167,7 @@ components:
 
 谱面数据、前台十分钟冷却和后台自动同步退避分别持久保存，正常完全退出后保留。筛选严格使用本地谱面数据；最近一次成功更新超过 12 小时后由独立自动通道同步，手动“更新数据”才进入前台冷却。启动同步、运行中同步、错误与托盘轻提示使用同一视觉语言，不以空表掩盖失败。
 
-依据 [PRODUCT.md](PRODUCT.md)、[web/index.html](web/index.html)、[web/interface.css](web/interface.css)、[web/chart-card.js](web/chart-card.js) 与 [web/app.js](web/app.js)。前置 YAML 记录实际复用值；版式与行为以下述说明为准，不新增运行时主题层。
+依据 [PRODUCT.md](PRODUCT.md)、[frontend/src/styles/tokens.css](frontend/src/styles/tokens.css)、[frontend/src/i18n/en.ts](frontend/src/i18n/en.ts) 与 `frontend/src/components/`。前置 YAML 记录实际复用值；版式与行为以下述说明为准，不新增运行时主题层。
 
 **Key Characteristics:**
 
@@ -402,7 +402,7 @@ Windows 覆盖安装只自动关闭没有下载或安装任务的工具，且等
 - Don't 让回顶部覆盖安装操作，替换既有标志，或把离线假封面、示例统计当作生产内容。
 - Don't 让后续局部改动绕过本设计基线、产品约束或发布记录。
 
-生产结构仍是 `web/index.html`、`web/interface.css`、`web/chart-card.js`、`web/app.js` 四个源码文件，由 `src/spinshare_portable.py` 按固定白名单拼为单个内联 style / script 页面；语言目录仍为 `web/locales.json`。源码拆分不意味着新增静态服务入口。
+生产界面由 `frontend/src/` 下的 TypeScript + React 19 + CSS Modules 源码经 Vite 6 打包并由 `main.go` 嵌入单二进制运行，中英文词典由 `frontend/src/i18n/{en,zhCN}.ts` 编译期 1:1 校验，并由 Wails v3 `AssetOptions.Middleware` 强制施加禁止内联脚本的严格 CSP。
 
 设计面板 sidecar 中的组件文字仅为样式示例，衍生色带仅用于色板展示；两者都不是生产内容或新增生产色值。未把未使用的 `--card-hover`、离线预览封面、测试统计和本地会话数据提升为设计规范；2.0.0 的生产界面与本文件共同构成正式视觉基线。
 

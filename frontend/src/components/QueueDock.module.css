@@ -1,0 +1,249 @@
+@layer components {
+  .dock {
+    position: fixed;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    width: min(680px, calc(100vw - 32px));
+    background: var(--surface-dock);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-dock);
+    padding: 10px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: var(--z-dock);
+  }
+
+  .dockHeader {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--type-meta);
+    font-weight: var(--weight-semibold);
+    color: var(--text);
+  }
+
+  .dockIcon {
+    color: var(--pink);
+  }
+
+  .dockTitle {
+    flex: 1;
+  }
+
+  .dockExtra {
+    color: var(--muted);
+    font-weight: var(--weight-regular);
+  }
+
+  .dockList {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .dockRow {
+    display: grid;
+    grid-template-columns: minmax(120px, 1fr) minmax(110px, 160px) auto;
+    align-items: center;
+    gap: 10px;
+    font-size: var(--type-meta);
+  }
+
+  .dockChartTitle {
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dockBar {
+    height: 5px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-input);
+    overflow: hidden;
+    position: relative;
+  }
+
+  .dockBarFill {
+    height: 100%;
+    border-radius: var(--radius-pill);
+    background: var(--pink);
+    transition: width var(--motion-feedback) var(--ease-out);
+  }
+
+  .dockBarIndet {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 40%;
+    animation: dockSlide 1.3s ease-in-out infinite;
+  }
+
+  @keyframes dockSlide {
+    0% {
+      left: -40%;
+    }
+    100% {
+      left: 100%;
+    }
+  }
+
+  .dockPhase {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    min-width: 72px;
+    text-align: right;
+  }
+
+  /* Modal dialogs */
+  .overlay {
+    position: fixed;
+    inset: 0;
+    background: #07080bb0;
+    z-index: calc(var(--z-modal) + 4);
+  }
+
+  .dialog {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: min(460px, calc(100vw - 32px));
+    background: var(--surface-dialog);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-dialog);
+    box-shadow: var(--shadow-dialog);
+    overflow: hidden;
+    z-index: calc(var(--z-modal) + 5);
+  }
+
+  .dialogHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 15px 18px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .dialogTitle {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: var(--type-context);
+    font-weight: var(--weight-display);
+    color: var(--text);
+  }
+
+  .closeBtn {
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-control);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+  }
+
+  .closeBtn:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+
+  .dialogBody {
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .dialogText {
+    margin: 0;
+    font-size: var(--type-control);
+    line-height: var(--leading-body);
+    color: var(--text-secondary);
+  }
+
+  .pathBox {
+    padding: 10px 12px;
+    border-radius: var(--radius-control);
+    background: var(--surface-input);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: var(--type-meta);
+    line-height: 1.45;
+    word-break: break-all;
+  }
+
+  .checkboxRow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--type-control);
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .errorText {
+    margin: 0;
+    font-size: var(--type-meta);
+    color: var(--error);
+  }
+
+  .dialogFooter {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 13px 18px;
+    border-top: 1px solid var(--line);
+    background: var(--sidebar);
+  }
+
+  .btnPrimary,
+  .btnSecondary {
+    height: 34px;
+    padding: 0 14px;
+    border-radius: var(--radius-control);
+    font-size: var(--type-control);
+    font-weight: var(--weight-semibold);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .btnPrimary {
+    background: var(--pink);
+    color: #ffffff;
+  }
+
+  .btnPrimary:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+
+  .btnSecondary {
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--line-strong);
+  }
+
+  .btnSecondary:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
+
+  .btnPrimary:disabled,
+  .btnSecondary:disabled {
+    background: var(--disabled-bg);
+    color: var(--disabled-text);
+    border-color: transparent;
+    cursor: not-allowed;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dockBarIndet {
+      animation: none;
+    }
+  }
+}

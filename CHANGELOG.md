@@ -4,6 +4,17 @@ SpinShare Browser retains, maintains, and supports only the latest stable releas
 
 SpinShare Browser 仅保留、维护和支持最新稳定版。新版验证并发布后，删除全部旧版发布页、下载附件和版本标签，旧版本不再保留。以下条目仅记录开发历史。
 
+## 3.0.0 — 2026-12-14
+
+- Full native rebuild: replaced the Python / pywebview / PyInstaller stack with a zero-CGO **Go 1.27 + Wails v3 (WebView2)** single binary (`SpinShareBrowser.exe`) and a **React 19 + TypeScript (strict) + Vite 6 + Zustand + Radix UI + TanStack Virtual** frontend.
+- 全量原生重建：用零 CGO 的 **Go 1.27 + Wails v3（WebView2）**单二进制（`SpinShareBrowser.exe`）及 **React 19 + TypeScript（严格模式）+ Vite 6 + Zustand + Radix UI + TanStack Virtual** 前端彻底替代原有的 Python / pywebview / PyInstaller 技术栈。
+- Removed the `.NET Framework 4.8` runtime requirement and the legacy `_internal` runtime directory; installer size drops from ~30+ MB to ~9 MB while supporting seamless in-place upgrades from `v2.4.0` (automatically cleaning `_internal`, migrating settings to `schemaVersion: 2`, and preserving user charts and preferences).
+- 彻底移除 `.NET Framework 4.8` 运行时依赖与旧 `_internal` 目录，安装包体积由约 30+ MB 缩减至约 9 MB；支持从 `v2.4.0` 原地无缝覆盖升级（自动清理 `_internal`、将配置无损迁移至 `schemaVersion: 2`，保留全部用户设置与本地谱面）。
+- Hardened security & performance: eliminated persistent plaintext API keys from `config.json`, enforced strict CSP banning inline scripts, moved catalog cache to split `charts-meta.json` + `charts-data.json` with gzip transfer and monotonic cooldown guards, and added an isolated `--login-helper` child process with ephemeral WebView2 data and DPAPI-encrypted `session.dat`.
+- 安全与性能全面加固：移除 `config.json` 中的持久明文令牌；启用禁止内联脚本的严格 CSP；谱面库缓存拆分为 `charts-meta.json` + `charts-data.json` 并支持 gzip 压缩传输与单调时钟冷却校验；登录流程迁移至隔离临时目录的 `--login-helper` 子进程并由 Windows DPAPI 加密持久化 `session.dat`。
+- Preserved all v2.4.0 capabilities and domain invariants: local-first filtering/search/tags, global header audio player with local Steam OGG streaming, two-phase atomic chart installation with crash recovery, exact-hash deletion, opt-in auto-update of unmodified installed charts, in-app SpinShare account/playlists/playlist sync/reviews/notifications/user profiles/chart upload, and zero-force-kill installer maintenance.
+- 完整继承 v2.4.0 全部功能与领域不变式：本地零抓取筛选/搜索/多标签、顶栏全局播放器与本地 Steam 只读音频流、两阶段原子安装与崩溃恢复、精确哈希删除、已安装未改动谱面自动更新、应用内 SpinShare 账号/歌单与一键同步/评论读写/通知/用户主页/上传谱面，以及零强杀安装器维护契约。
+
 ## 2.4.0 — 2026-10-25
 
 - Playlists are viewed, not opened: a large floating panel grows over the current page with the playlist's charts — full cards with real stats, no filters, the player keeps playing. Close with the button, Escape, or a click outside.

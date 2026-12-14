@@ -73,13 +73,42 @@ def run_setup(executable, log):
                    creationflags=subprocess.CREATE_NO_WINDOW)
 
 
+def known_folder_path(folder_id: str) -> Path:
+    from ctypes import wintypes
+    import uuid
+
+    class GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", ctypes.c_uint32),
+            ("Data2", ctypes.c_uint16),
+            ("Data3", ctypes.c_uint16),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+    u = uuid.UUID(folder_id)
+    guid = GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+    ptr = wintypes.LPWSTR()
+    shell32 = ctypes.WinDLL("shell32")
+    ole32 = ctypes.WinDLL("ole32")
+    hr = shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(ptr))
+    if hr != 0 or not ptr.value:
+        raise RuntimeError(f"SHGetKnownFolderPath failed with HRESULT {hr:#x}")
+    try:
+        return Path(ptr.value)
+    finally:
+        ole32.CoTaskMemFree(ptr)
+
+
 def api_request(state, method, path, body=None):
     runtime = json.loads((state / "runtime.json").read_text(encoding="utf-8"))
-    config = json.loads((state / "config.json").read_text(encoding="utf-8"))
+    key = runtime.get("controlToken")
+    if not key:
+        config = json.loads((state / "config.json").read_text(encoding="utf-8"))
+        key = config["token"]
     connection = http.client.HTTPConnection("127.0.0.1", runtime["port"], timeout=2)
     try:
         connection.request(method, path, json.dumps(body) if body is not None else None, {
-            "Origin": "null", "X-SpinShare-Native": "1", "X-SpinShare-Key": config["token"],
+            "Origin": "null", "X-SpinShare-Native": "1", "X-SpinShare-Key": key,
             "Content-Type": "application/json"})
         response = connection.getresponse()
         result = json.loads(response.read(65537))
@@ -207,8 +236,10 @@ def desktop_smoke(executable, state):
         wait_until(lambda: not user.IsWindow(window) and not (state / "runtime.json").exists()
                    and all(kernel.WaitForSingleObject(handle, 0) == 0 for handle in handles),
                    "The native window, runtime metadata or an observed WebView2 child remained after exit.")
-        after = json.loads((state / "charts-cache.json").read_text(encoding="utf-8"))
-        if after["lastAttemptAt"] is not None or after["automaticLastAttemptAt"] is not None:
+        meta_path = state / "charts-meta.json"
+        cache_path = meta_path if meta_path.is_file() else (state / "charts-cache.json")
+        after = json.loads(cache_path.read_text(encoding="utf-8"))
+        if after.get("lastAttemptAt") is not None or after.get("automaticLastAttemptAt") is not None:
             raise RuntimeError("The native fixture unexpectedly attempted a remote catalog update.")
         print("Native WebView2 smoke passed: custom frame, maximize/restore/minimize/show, clean exit.")
     finally:
@@ -230,9 +261,7 @@ def main(argv=None):
     if tuple(map(int, baseline_version.split("."))) > tuple(map(int, version.split("."))):
         raise ValueError("Upgrade baseline must not be newer than the candidate.")
 
-    sys.path.insert(0, str(workspace / "src"))
-    import installer
-    local = installer.known_folder_path("F1B32785-6FBA-4FCF-9D55-7B8E7F157091")
+    local = known_folder_path("F1B32785-6FBA-4FCF-9D55-7B8E7F157091")
     state, program = local / "SpinShareBrowser", local / "Programs" / "SpinShareBrowser"
     if os.path.lexists(state) or os.path.lexists(program) or installed_versions():
         raise RuntimeError("Smoke checks require a fresh runner with no existing SpinShare Browser data or installation.")
@@ -264,18 +293,32 @@ def main(argv=None):
         if original.wait(timeout=30) != 0:
             raise RuntimeError("Upgrade did not gracefully stop the original packaged service.")
         saved = json.loads((state / "config.json").read_text(encoding="utf-8"))
-        if any(saved.get(key) != config[key] for key in ("token", "customDirectory", "language")):
+        if any(saved.get(key) != config[key] for key in ("customDirectory", "language")):
             raise RuntimeError("Upgrade changed saved user settings.")
+        is_v3 = tuple(map(int, version.split("."))) >= (3, 0, 0)
+        if is_v3 and (program / "_internal").exists():
+            raise RuntimeError("Upgrade left legacy v2 _internal runtime directory behind.")
         if version not in installed_versions():
             raise RuntimeError("Upgrade did not register the candidate version.")
         desktop_smoke(executable, state)
+        if is_v3:
+            migrated = json.loads((state / "config.json").read_text(encoding="utf-8"))
+            if migrated.get("schemaVersion") != 2 or "token" in migrated:
+                raise RuntimeError("v3 startup did not migrate config.json to schemaVersion 2 without plaintext token.")
+            if any(migrated.get(key) != config[key] for key in ("customDirectory", "language")):
+                raise RuntimeError("v3 config migration altered saved customDirectory or language.")
+            if not (state / "charts-meta.json").is_file() or not (state / "charts-data.json").is_file():
+                raise RuntimeError("v3 startup did not migrate charts-cache.json into charts-meta.json and charts-data.json.")
+            if (state / "charts-cache.json").exists():
+                raise RuntimeError("Legacy charts-cache.json remained after v3 split-cache migration.")
         upgraded = start_service(executable, state)
         processes.append(upgraded)
         run_setup(program / "unins000.exe", fixture / "uninstall.log")
         if upgraded.wait(timeout=30) != 0:
             raise RuntimeError("Uninstall did not gracefully stop the packaged service.")
         if executable.exists() or installed_versions() or any((state / name).exists()
-                for name in ("config.json", "runtime.json", "charts-cache.json")):
+                for name in ("config.json", "runtime.json", "charts-cache.json",
+                             "charts-meta.json", "charts-data.json", "session.dat", "update-baseline.json")):
             raise RuntimeError("Uninstall left the registered app or recognized settings behind.")
         if (state / "user-note.txt").read_bytes() != b"unknown user data must remain":
             raise RuntimeError("Uninstall changed an unknown state file.")

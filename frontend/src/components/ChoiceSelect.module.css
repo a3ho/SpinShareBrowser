@@ -1,0 +1,91 @@
+@layer components {
+  .trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 36px;
+    padding: 0 12px;
+    border-radius: var(--radius-control);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-size: var(--type-control);
+    font-weight: var(--weight-semibold);
+    line-height: var(--leading-ui);
+    white-space: nowrap;
+    transition: background var(--motion-feedback) var(--ease-standard),
+      border-color var(--motion-feedback) var(--ease-standard);
+  }
+
+  .trigger:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
+
+  .trigger:disabled {
+    background: var(--disabled-bg);
+    color: var(--disabled-text);
+    cursor: not-allowed;
+  }
+
+  .icon {
+    display: inline-flex;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  .content {
+    z-index: var(--z-select);
+    min-width: var(--radix-select-trigger-width);
+    max-width: min(360px, calc(100vw - 24px));
+    border-radius: var(--radius);
+    background: var(--surface-elevated);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-popover);
+    overflow: hidden;
+  }
+
+  .viewport {
+    padding: 5px;
+    max-height: 320px;
+    overflow-y: auto;
+  }
+
+  .item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 10px;
+    border-radius: var(--radius-chip);
+    font-size: var(--type-control);
+    font-weight: var(--weight-regular);
+    color: var(--text);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    outline: none;
+  }
+
+  .item[data-highlighted] {
+    background: var(--surface-hover);
+  }
+
+  .item[data-state='checked'] {
+    background: var(--pink-soft);
+    color: var(--pink-tag-text);
+    font-weight: var(--weight-semibold);
+  }
+
+  .item[data-disabled] {
+    color: var(--disabled-text);
+    pointer-events: none;
+  }
+
+  .indicator {
+    display: inline-flex;
+    color: var(--pink);
+    flex-shrink: 0;
+  }
+}

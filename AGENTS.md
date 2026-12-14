@@ -2,10 +2,15 @@
 
 SpinShare Browser is a third-party Windows desktop client for browsing, previewing, installing, and managing custom [SpinShare](https://spinsha.re/) charts for *Spin Rhythm XD*.
 
-## Architecture & Evolution Direction
+## Architecture (`v3.x`)
 
-- **Current baseline (`v2.4.0`)**: Python local HTTP backend (`src/*.py`) + `pywebview`/WebView2 shell + concatenated vanilla JS/CSS (`web/src/` assembled into `web/app.js` and `web/interface.css` via `scripts/build_web.py`).
-- **Approved v3 target**: Native **Go 1.27+ + Wails v3 (WebView2)** single-binary backend + **TypeScript (strict) + Vite** declarative frontend. See `docs/v3-architecture-blueprint.md` for the self-contained v3 migration blueprint. Do not pile new heavy features onto the legacy vanilla-JS monolith; keep changes aligned with the v3 target.
+- **Backend & Native Host (`main.go`, `internal/**`)**: Native **Go 1.27+ + Wails v3 (WebView2)** zero-CGO single binary (`SpinShareBrowser.exe`).
+  - Strongly-typed `BackendService` bindings (`wails3 generate bindings -ts -d frontend/src/bindings`).
+  - Isolated SpinShare sign-in child process (`--login-helper`) with ephemeral WebView2 profile and Windows DPAPI-encrypted `session.dat`.
+  - Read-only `/media/preview/<48-hex>` HTTP Range streaming served via `AssetOptions.Middleware` with strict CSP (no `script-src 'unsafe-inline'`).
+  - Loopback maintenance control server (`runtime.json` `schemaVersion: 2`, ephemeral `controlToken` only; zero persistent plaintext API keys in `config.json`).
+- **Frontend (`frontend/`)**: **React 19 + TypeScript (`strict: true`) + Vite 6 + Zustand + Radix UI Primitives + `@tanstack/react-virtual`** + CSS Modules with `@layer` tokens and compile-time 1:1 bilingual dictionaries (`en` / `zh-CN`).
+- **Packaging (`packaging/`)**: Single `VERSION` file, `packaging/build` (embeds PE version, icon, and DPI manifest via `tc-hib/winres`), and `packaging/windows.iss` (zero `.NET` dependency, cleans legacy `_internal\` on upgrades from v2.x).
 
 ## Domain Invariants (Non-Negotiable)
 
@@ -20,13 +25,14 @@ Core red lines:
 3. **Never force-kill active installs/downloads**: installer maintenance waits for idle exit confirmed by process handle (`SYNCHRONIZE`) and falls back to Retry/Cancel while jobs are active.
 4. **Frontend quality & bilingual parity**: zero native `title` tooltips, accessible names on all icon controls, real-browser visual/interaction verification on isolated state, and synchronized English / Simplified Chinese UI & user docs.
 
-## Local Verification (Baseline v2.4.x)
+## Local Verification
 
 Run offline checks locally before committing:
-- `python scripts/build_web.py --check`
-- `python -m unittest discover -s tests -p "test_*.py"`
-- Run every `node tests/test_*.cjs`
-- QA build (writes to `build/qa/`, never `dist/`): `python scripts/build.py --qa`
+- Go suite: `go test -count=1 ./...` (and `CGO_ENABLED=1 go test -race -count=1 ./...` when gcc/MinGW is available)
+- Frontend checks: `cd frontend && npm run typecheck && npm test && npm run build`
+- Headless Edge E2E: `node e2e/verify_ui.mjs`
+- QA packaging (writes to `build/qa/`, never `dist/`): `go run ./packaging/build --qa`
+- Private-desktop installer Cancel/Retry check: `python scripts/installer_cancel_smoke.py --compiler build/tools/inno-7.1.0/ISCC.exe --prove-regression`
 
 ## Release Documentation & Versioning
 
