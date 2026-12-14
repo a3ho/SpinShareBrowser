@@ -396,21 +396,27 @@ func locateGameOgg(roots []string, guid string) (string, fileSig, error) {
 		if err != nil {
 			continue
 		}
+		resolvedRoot, err := filepath.EvalSymlinks(cleanRoot)
+		if err != nil {
+			continue
+		}
+		resolvedRoot = filepath.Clean(resolvedRoot)
 		for _, rel := range relCandidates {
 			candidate := filepath.Join(cleanRoot, rel)
 			resolved, err := filepath.EvalSymlinks(candidate)
 			if err != nil {
 				continue
 			}
-			if !strings.EqualFold(filepath.Clean(resolved), filepath.Clean(candidate)) {
+			expected := filepath.Clean(filepath.Join(resolvedRoot, rel))
+			if !strings.EqualFold(filepath.Clean(resolved), expected) {
 				continue
 			}
-			if !fsguard.PathsOverlap(resolved, cleanRoot) {
+			if !fsguard.PathsOverlap(resolved, resolvedRoot) {
 				continue
 			}
-			sig, err := inspectValidOgg(candidate)
+			sig, err := inspectValidOgg(resolved)
 			if err == nil {
-				return candidate, sig, nil
+				return resolved, sig, nil
 			}
 		}
 	}
