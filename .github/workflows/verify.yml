@@ -90,9 +90,16 @@ jobs:
       - name: Configure MinGW-w64 toolchain for Go race detector
         shell: pwsh
         run: |
-          $candidates = @('C:\msys64\ucrt64\bin', 'C:\msys64\mingw64\bin')
+          $pathDirs = @(Get-Command gcc.exe -All -ErrorAction SilentlyContinue | ForEach-Object { Split-Path $_.Source -Parent })
+          $candidates = @(
+            'C:\msys64\ucrt64\bin',
+            'C:\msys64\mingw64\bin',
+            'C:\mingw64\bin',
+            'C:\ProgramData\mingw64\mingw64\bin'
+          ) + $pathDirs | Select-Object -Unique
           $selected = $null
           foreach ($dir in $candidates) {
+            if ([string]::IsNullOrWhiteSpace($dir)) { continue }
             $gcc = Join-Path $dir 'gcc.exe'
             if (Test-Path $gcc) {
               $syncLib = & $gcc --print-file-name=libsynchronization.a
@@ -106,6 +113,7 @@ jobs:
             throw 'No MinGW-w64 toolchain with libsynchronization.a found for Go -race.'
           }
           Write-Output "Using MinGW-w64 from $selected"
+          & (Join-Path $selected 'gcc.exe') --version | Select-Object -First 1
           $selected | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Go unit tests with race detector
         env:
