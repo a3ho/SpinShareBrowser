@@ -95,7 +95,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ modalOpen }) => {
       </div>
 
       <div className={styles.center}>
-        <GlobalPlayer />
+        <GlobalPlayer modalOpen={modalOpen} />
       </div>
 
       <div className={styles.right}>

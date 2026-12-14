@@ -303,13 +303,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     setVolume: (vol, immediate = false) => {
-      const clamped = Math.max(0, Math.min(1, Math.round(vol * 100) / 100));
-      if (audioEl) audioEl.volume = clamped;
+      // Preserve stepless continuous precision (0..1) so dragging is genuinely smooth without 1% stair-stepping.
+      const clamped = Number.isFinite(vol) ? Math.max(0, Math.min(1, vol)) : 1;
+      const normalized = clamped < 0.001 ? 0 : clamped > 0.999 ? 1 : clamped;
+      if (audioEl) audioEl.volume = normalized;
       set((s) => ({
-        volume: clamped,
-        lastNonZeroVolume: clamped > 0 ? clamped : s.lastNonZeroVolume,
+        volume: normalized,
+        lastNonZeroVolume: normalized > 0 ? normalized : s.lastNonZeroVolume,
       }));
-      persistVolume(clamped, immediate);
+      persistVolume(normalized, immediate);
     },
 
     toggleMute: () => {

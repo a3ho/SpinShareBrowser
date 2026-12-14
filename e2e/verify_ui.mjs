@@ -33,6 +33,29 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
 };
 
+function makeSilentWav(seconds = 2) {
+  const sampleRate = 8000;
+  const numSamples = sampleRate * seconds;
+  const buf = Buffer.alloc(44 + numSamples);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + numSamples, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20); // PCM
+  buf.writeUInt16LE(1, 22); // mono
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate, 28);
+  buf.writeUInt16LE(1, 32);
+  buf.writeUInt16LE(8, 34); // 8-bit unsigned PCM
+  buf.write('data', 36);
+  buf.writeUInt32LE(numSamples, 40);
+  buf.fill(128, 44); // silence in 8-bit unsigned PCM
+  return buf;
+}
+
+const SILENT_WAV = makeSilentWav(4);
+
 function startStaticServer(rootDir) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
@@ -467,6 +490,14 @@ async function run() {
       };
       await page.route('https://**/*', (route) => {
         const reqUrl = route.request().url();
+        if (/\/uploads\/audio\/spinshare_[a-f0-9]+_0\.(ogg|mp3)$/i.test(reqUrl)) {
+          return route.fulfill({
+            status: 200,
+            contentType: 'audio/wav',
+            headers: { 'Accept-Ranges': 'bytes', 'Content-Length': String(SILENT_WAV.length) },
+            body: SILENT_WAV,
+          });
+        }
         const match = reqUrl.match(/\/uploads\/thumbnail\/(spinshare_[a-f0-9]+)\.jpg$/i);
         if (match && coverColors[match[1]]) {
           const [c1, c2, lbl] = coverColors[match[1]];
@@ -510,6 +541,46 @@ async function run() {
       await page.waitForSelector('text=Velvet Midnight');
       await searchInput.fill('');
       await page.waitForSelector('text=Hypernova Drift', { timeout: 2000 });
+
+      // Global player volume slider: hover open, click mute stays open, and out-of-bounds stepless drag must NOT interrupt!
+      await page.getByTestId('play-btn-1001').click();
+      await page.getByTestId('global-player').waitFor({ state: 'visible', timeout: 5000 });
+      await page.getByTestId('player-volume-btn').hover();
+      await page.getByTestId('player-volume-popover').waitFor({ state: 'visible', timeout: 5000 });
+      // Clicking mute while hovering must toggle mute WITHOUT closing the popover.
+      await page.getByTestId('player-volume-btn').click();
+      await page.waitForTimeout(80);
+      const mutedVal = (await page.getByTestId('player-volume-value').textContent())?.trim();
+      if (mutedVal !== '0%' || !(await page.getByTestId('player-volume-popover').isVisible())) {
+        throw new Error(`[${lang}@player-volume] mute toggle failed or closed popover: val=${mutedVal}`);
+      }
+      await page.getByTestId('player-volume-btn').click();
+      // Now drag steplessly far outside the popover vertically and hold past hover-close delay (350ms > 220ms)
+      const sliderBox = await page.getByTestId('player-volume-slider').boundingBox();
+      if (!sliderBox) throw new Error(`[${lang}@player-volume] missing slider boundingBox`);
+      await page.mouse.move(sliderBox.x + sliderBox.width * 0.5, sliderBox.y + sliderBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(sliderBox.x + sliderBox.width * 0.23, sliderBox.y + 120, { steps: 8 });
+      await page.waitForTimeout(350);
+      if (!(await page.getByTestId('player-volume-popover').isVisible())) {
+        throw new Error(`[${lang}@player-volume] volume popover closed mid-drag when pointer moved outside!`);
+      }
+      await page.mouse.move(sliderBox.x + sliderBox.width * 0.87, sliderBox.y + 120, { steps: 10 });
+      const draggedVal = (await page.getByTestId('player-volume-value').textContent())?.trim();
+      if (!draggedVal || parseInt(draggedVal, 10) < 82 || parseInt(draggedVal, 10) > 92) {
+        throw new Error(`[${lang}@player-volume] stepless out-of-bounds drag lost tracking: got ${draggedVal}`);
+      }
+      if (screenshotDir && lang === 'zh-CN') {
+        await page.screenshot({
+          path: path.join(screenshotDir, 'volume-slider-dragging-zh-CN.png'),
+          fullPage: false,
+        });
+      }
+      await page.mouse.up();
+      await page.waitForTimeout(380);
+      if (await page.getByTestId('player-volume-popover').isVisible()) {
+        throw new Error(`[${lang}@player-volume] volume popover stayed open after releasing outside`);
+      }
 
       // Direct switching between review popovers without closing the previous one must switch cleanly in 1 click!
       await page.getByTestId('review-toggle-1001').click();
@@ -602,6 +673,14 @@ async function run() {
       };
       await page.route('https://**/*', (route) => {
         const reqUrl = route.request().url();
+        if (/\/uploads\/audio\/spinshare_[a-f0-9]+_0\.(ogg|mp3)$/i.test(reqUrl)) {
+          return route.fulfill({
+            status: 200,
+            contentType: 'audio/wav',
+            headers: { 'Accept-Ranges': 'bytes', 'Content-Length': String(SILENT_WAV.length) },
+            body: SILENT_WAV,
+          });
+        }
         const match = reqUrl.match(/\/uploads\/thumbnail\/(spinshare_[a-f0-9]+)\.jpg$/i);
         if (match && coverColors[match[1]]) {
           const [c1, c2, lbl] = coverColors[match[1]];
@@ -637,6 +716,14 @@ async function run() {
       });
       await page.route('https://**/*', (route) => {
         const reqUrl = route.request().url();
+        if (/\/uploads\/audio\/spinshare_[a-f0-9]+_0\.(ogg|mp3)$/i.test(reqUrl)) {
+          return route.fulfill({
+            status: 200,
+            contentType: 'audio/wav',
+            headers: { 'Accept-Ranges': 'bytes', 'Content-Length': String(SILENT_WAV.length) },
+            body: SILENT_WAV,
+          });
+        }
         const match = reqUrl.match(/\/uploads\/thumbnail\/(spinshare_[a-f0-9]+)\.jpg$/i);
         if (match) {
           const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240"><rect width="240" height="240" fill="#2d2238"/></svg>';
