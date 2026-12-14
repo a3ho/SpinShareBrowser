@@ -213,6 +213,32 @@
       color var(--motion-feedback) var(--ease-standard);
   }
 
+  .signInBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 11px;
+    border-radius: var(--radius-control);
+    background: var(--pink-soft);
+    border: 1px solid #eb5ba144;
+    color: var(--pink-tag-text);
+    font-size: var(--type-control);
+    font-weight: var(--weight-semibold);
+    transition: background var(--motion-feedback) var(--ease-standard),
+      color var(--motion-feedback) var(--ease-standard);
+  }
+
+  .signInBtn:hover:not(:disabled) {
+    background: #eb5ba133;
+    color: #fff;
+  }
+
+  .signInBtn:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
+  }
+
   .settingsBtn:hover {
     background: var(--surface-hover);
     color: var(--text);
@@ -262,11 +288,13 @@
       font-size: var(--type-brand-medium);
     }
 
-    .settingsLabel {
+    .settingsLabel,
+    .signInLabel {
       display: none;
     }
 
-    .settingsBtn {
+    .settingsBtn,
+    .signInBtn {
       padding: 0 9px;
     }
 

@@ -7,6 +7,7 @@ import {
   IconMinimize,
   IconRestore,
   IconSettings,
+  IconUser,
 } from '../lib/icons';
 import { useAppStore, useT } from '../stores/appStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -30,6 +31,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ modalOpen }) => {
 
   const session = useSessionStore((s) => s.status);
   const avatarUrl = useSessionStore((s) => s.avatarUrl);
+  const startLogin = useSessionStore((s) => s.startLogin);
   const logout = useSessionStore((s) => s.logout);
 
   const [showBackToTop, setShowBackToTop] = useState(false);
@@ -170,6 +172,22 @@ export const TitleBar: React.FC<TitleBarProps> = ({ modalOpen }) => {
                 </Popover.Content>
               </Popover.Portal>
             </Popover.Root>
+          )}
+
+          {!session.connected && (
+            <button
+              type="button"
+              className={styles.signInBtn}
+              aria-label={session.loginActive ? t('account.signingIn') : t('account.signIn')}
+              disabled={session.loginActive}
+              data-testid="topbar-sign-in"
+              onClick={() => void startLogin()}
+            >
+              <IconUser size={15} />
+              <span className={styles.signInLabel}>
+                {session.loginActive ? t('account.signingIn') : t('nav.signIn')}
+              </span>
+            </button>
           )}
 
           <button

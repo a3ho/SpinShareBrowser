@@ -249,6 +249,12 @@
     color: var(--pink-tag-text);
   }
 
+  .levelRMX {
+    background: linear-gradient(135deg, #7c3aed33, #06b6d433);
+    border-color: #a855f766;
+    color: #e9d5ff;
+  }
+
   .levelMuted {
     background: #ffffff05;
     color: var(--text-quiet);

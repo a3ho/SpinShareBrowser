@@ -58,6 +58,7 @@ export const FilterBar: React.FC = () => {
     2: t('filters.diffHard'),
     3: t('filters.diffExpert'),
     4: t('filters.diffXD'),
+    5: t('filters.diffRemiXD'),
   };
 
   const handleManualSync = async () => {
@@ -259,7 +260,7 @@ export const FilterBar: React.FC = () => {
                 disabled={exiting || !dirty}
                 data-testid="apply-filters-btn"
               >
-                {t('filters.apply')}
+                {dirty ? t('filters.applyChanges') : t('filters.apply')}
               </button>
               <button
                 type="button"

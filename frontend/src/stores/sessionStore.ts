@@ -75,6 +75,7 @@ interface SessionStoreState {
   clearAllNotifications: () => Promise<void>;
 
   enqueueReviewsFetch: (songId: number, priority?: boolean) => void;
+  retryReviewsFetch: (songId: number) => Promise<void>;
   refreshSongReviewsManual: (songId: number) => Promise<void>;
   setOpenReviewSongId: (songId: number | null) => void;
   postReview: (songId: number, recommended: boolean, comment: string) => Promise<ReviewItem>;
@@ -354,7 +355,49 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       pumpReviewQueue();
     },
 
+    retryReviewsFetch: async (songId) => {
+      const prev = get().reviewsBySong[songId];
+      if (prev && prev.status === 'loading') return;
+      set((s) => ({
+        reviewsBySong: {
+          ...s.reviewsBySong,
+          [songId]: { status: 'loading', average: null, reviews: [] },
+        },
+      }));
+      try {
+        const res = await getBridge().getSongReviews(songId);
+        set((s) => ({
+          reviewsBySong: {
+            ...s.reviewsBySong,
+            [songId]: {
+              status: 'loaded',
+              average: res.average ?? null,
+              reviews: res.reviews ?? [],
+            },
+          },
+        }));
+      } catch (err) {
+        set((s) => ({
+          reviewsBySong: {
+            ...s.reviewsBySong,
+            [songId]: {
+              status: 'error',
+              average: null,
+              reviews: [],
+              error: err instanceof Error ? err.message : String(err),
+            },
+          },
+        }));
+      }
+    },
+
     refreshSongReviewsManual: async (songId) => {
+      const prev = get().reviewsBySong[songId];
+      // Retrying a failed load must never be blocked by the 60s manual refresh cooldown.
+      if (!prev || prev.status === 'error') {
+        await get().retryReviewsFetch(songId);
+        return;
+      }
       const now = Date.now();
       if (get().reviewCooldownUntil > now) return;
       const nextUntil = now + REVIEW_REFRESH_MS;
@@ -364,7 +407,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         reviewCooldownLeftSec: 60,
       });
 
-      const prev = get().reviewsBySong[songId];
       try {
         const res = await getBridge().getSongReviews(songId);
         set((s) => ({

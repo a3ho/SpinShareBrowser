@@ -7,6 +7,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { ChoiceSelect } from './ChoiceSelect';
 import { HelpPopover } from './HelpPopover';
 import { IconCheck, IconClose, IconFolder, IconLogOut, IconUser } from '../lib/icons';
+import { formatInstallError } from '../lib/upstreamErrors';
 import styles from './SettingsDialog.module.css';
 
 export function SettingsDialog() {
@@ -50,7 +51,8 @@ export function SettingsDialog() {
         void refreshIndex();
       }
     } catch (err) {
-      setDirError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setDirError(formatInstallError('', msg, locale));
     } finally {
       setBusyDir(false);
     }
@@ -64,7 +66,8 @@ export function SettingsDialog() {
       invalidateAllPresence();
       void refreshIndex();
     } catch (err) {
-      setDirError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setDirError(formatInstallError('', msg, locale));
     } finally {
       setBusyDir(false);
     }

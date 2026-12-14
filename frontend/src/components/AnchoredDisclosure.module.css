@@ -69,4 +69,24 @@
     overscroll-behavior: contain;
     pointer-events: auto;
   }
+
+  .expandHint {
+    position: absolute;
+    right: 2px;
+    bottom: 0;
+    padding: 1px 6px;
+    border-radius: var(--radius-badge);
+    background: linear-gradient(90deg, transparent, var(--card) 26%);
+    color: var(--muted);
+    font-size: var(--type-micro);
+    font-weight: var(--weight-semibold);
+    pointer-events: none;
+    transition: color var(--motion-feedback) var(--ease-standard);
+  }
+
+  .isCollapsible:not(.isExpanded):hover .expandHint,
+  .isCollapsible:not(.isExpanded):focus-visible .expandHint {
+    color: var(--pink-tag-text);
+    background: linear-gradient(90deg, transparent, #262630 28%);
+  }
 }

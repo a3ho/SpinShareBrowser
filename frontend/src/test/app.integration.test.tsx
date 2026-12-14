@@ -334,4 +334,59 @@ describe('App integration & UI invariants', () => {
       screen.getByText('Downloading the SpinShare chart library for local browsing'),
     ).toBeInTheDocument();
   });
+
+  it('keeps 0-review buttons interactive with sign-in guidance and lets failed review loads retry immediately', async () => {
+    resetStores();
+    let failFirst = true;
+    const mock = createMockBridge({
+      getSongReviews: vi.fn(async (songId: number) => {
+        if (songId === 201 && failFirst) {
+          failFirst = false;
+          throw new Error('network glitch');
+        }
+        if (songId === 201) {
+          return {
+            average: 100,
+            reviews: [
+              {
+                id: 88,
+                userId: 9,
+                username: 'Tester',
+                avatar: '',
+                recommended: true,
+                comment: 'Recovered review!',
+                reviewDate: '2026-12-14',
+              },
+            ],
+          } as never;
+        }
+        return { average: null, reviews: [] } as never;
+      }),
+    });
+    setBridgeOverride(mock);
+    const user = userEvent.setup();
+
+    render(<App />);
+    await screen.findByText('Starlight Velocity');
+
+    // Wait for initial review background fetches to settle (201 errors with '!', 202 confirms '0').
+    await waitFor(() => {
+      expect(screen.getByTestId('review-toggle-201')).toHaveTextContent('!');
+      expect(screen.getByTestId('review-toggle-202')).toHaveTextContent('0');
+    });
+
+    // Song 202 has 0 reviews and user is signed out: button must NOT be disabled!
+    const zeroBtn = screen.getByTestId('review-toggle-202');
+    expect(zeroBtn).not.toBeDisabled();
+    await user.click(zeroBtn);
+    expect(
+      await screen.findByText('Sign in to SpinShare to write the first review'),
+    ).toBeInTheDocument();
+
+    // Switching directly to failed song 201's review button retries immediately and loads the review!
+    await user.keyboard('{Escape}');
+    const errBtn = screen.getByTestId('review-toggle-201');
+    await user.click(errBtn);
+    expect(await screen.findByText('Recovered review!')).toBeInTheDocument();
+  });
 });

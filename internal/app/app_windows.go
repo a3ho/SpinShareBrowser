@@ -38,7 +38,7 @@ import (
 const (
 	// Strict CSP banning inline scripts and eval completely.
 	strictCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-		"img-src 'self' https://spinshare.b-cdn.net https://spinsha.re data:; " +
+		"img-src 'self' https://spinshare.b-cdn.net https://spinsha.re https://i.ytimg.com data:; " +
 		"media-src 'self' https://spinshare.b-cdn.net; " +
 		"connect-src 'self' https://spinsha.re https://spinshare.b-cdn.net; " +
 		"font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"

@@ -7,6 +7,7 @@ import {
   parseRawChart,
   sanitizeAvatarURL,
   sanitizeCoverURL,
+  sanitizeVideoThumbURL,
   type ChartItem,
 } from '../lib/chartModel';
 import { IconClose, IconExternalLink } from '../lib/icons';
@@ -35,14 +36,16 @@ interface ProfilePlaylist {
 interface ProfileReview {
   id: number;
   recommended: boolean;
-  comment: string;
-  reviewDate: string;
+  comment?: string | null;
+  reviewDate?: unknown;
   song?: { id: number; title?: string };
 }
 
 interface ProfileSpinPlay {
   id: number;
   videoUrl?: string;
+  videoThumbnail?: string;
+  submitDate?: unknown;
   song?: { id: number; title?: string };
 }
 
@@ -68,6 +71,8 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
   const [reviews, setReviews] = useState<ProfileReview[]>([]);
   const [spinplays, setSpinplays] = useState<ProfileSpinPlay[]>([]);
   const [tabLoading, setTabLoading] = useState(false);
+  const [tabError, setTabError] = useState(false);
+  const [tabRetryNonce, setTabRetryNonce] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -96,6 +101,7 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
   useEffect(() => {
     let cancelled = false;
     setTabLoading(true);
+    setTabError(false);
     void getBridge()
       .getUserTab(userId, tab)
       .then((raw) => {
@@ -127,12 +133,15 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
         setTabLoading(false);
       })
       .catch(() => {
-        if (!cancelled) setTabLoading(false);
+        if (!cancelled) {
+          setTabError(true);
+          setTabLoading(false);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [userId, tab, byId]);
+  }, [userId, tab, byId, tabRetryNonce]);
 
   const hue = (userId * 137) % 360;
   const isMe = session.connected && session.userId === userId;
@@ -211,6 +220,17 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
 
           {tabLoading ? (
             <p className={styles.stateMsg}>{t('profile.loading')}</p>
+          ) : tabError ? (
+            <div className={styles.errorStateBox}>
+              <p className={styles.errorMsg}>{t('profile.tabError')}</p>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setTabRetryNonce((n) => n + 1)}
+              >
+                {t('profile.retry')}
+              </button>
+            </div>
           ) : (
             <>
               <Tabs.Content value="charts" className={styles.tabPanel}>
@@ -298,7 +318,11 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
                             {formatReviewDate(rev.reviewDate)}
                           </span>
                         </div>
-                        {rev.comment && <p className={styles.reviewExcerpt}>{rev.comment}</p>}
+                        {typeof rev.comment === 'string' && rev.comment.trim() ? (
+                          <p className={styles.reviewExcerpt}>{rev.comment}</p>
+                        ) : (
+                          <p className={styles.rowMeta}>{t('reviews.ratingOnly')}</p>
+                        )}
                       </button>
                     ))}
                   </div>
@@ -312,11 +336,23 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
                   <div className={styles.rowList}>
                     {spinplays.map((sp) => {
                       const safeUrl = sp.videoUrl ? isSafeHttpURL(sp.videoUrl) : null;
+                      const thumb = sanitizeVideoThumbURL(sp.videoThumbnail);
+                      const dateText = formatReviewDate(sp.submitDate);
                       return (
                         <div key={sp.id} className={styles.itemRow}>
-                          <span className={styles.rowTitle}>
-                            {sp.song?.title || `#${sp.song?.id ?? sp.id}`}
-                          </span>
+                          {thumb ? (
+                            <img src={thumb} alt="" className={styles.spinplayThumb} />
+                          ) : (
+                            <span className={styles.rowThumbFallback} />
+                          )}
+                          <div className={styles.rowInfo}>
+                            <span className={styles.rowTitle}>
+                              {sp.song?.title || `SpinPlay #${sp.id}`}
+                            </span>
+                            {dateText && (
+                              <span className={`${styles.rowMeta} tabular-nums`}>{dateText}</span>
+                            )}
+                          </div>
                           {safeUrl && (
                             <button
                               type="button"
@@ -324,7 +360,7 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
                               onClick={() => void openExternal(safeUrl)}
                             >
                               <IconExternalLink size={14} />
-                              <span>Video</span>
+                              <span>{t('profile.watchVideo')}</span>
                             </button>
                           )}
                         </div>

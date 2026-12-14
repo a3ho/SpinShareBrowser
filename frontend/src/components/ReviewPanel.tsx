@@ -24,10 +24,12 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
   const cooldownSec = useSessionStore((s) => s.reviewCooldownLeftSec);
 
   const enqueueReviewsFetch = useSessionStore((s) => s.enqueueReviewsFetch);
+  const retryReviewsFetch = useSessionStore((s) => s.retryReviewsFetch);
   const refreshSongReviewsManual = useSessionStore((s) => s.refreshSongReviewsManual);
   const setOpenReviewSongId = useSessionStore((s) => s.setOpenReviewSongId);
   const postReview = useSessionStore((s) => s.postReview);
   const deleteReview = useSessionStore((s) => s.deleteReview);
+  const startLogin = useSessionStore((s) => s.startLogin);
 
   const [recommended, setRecommended] = useState(true);
   const [comment, setComment] = useState('');
@@ -52,8 +54,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
   const isOwnChart = session.connected && chart.uploaderId !== null && chart.uploaderId === session.userId;
   const myReviews = session.connected ? reviews.filter((r) => r.userId === session.userId) : [];
 
-  // Zero-review button protection: disabled when confirmed 0 and signed out.
-  const canOpen = !isLoaded || total > 0 || (session.connected && !isOwnChart);
+  // Every chart's review button is always interactive so users are never stuck staring at a greyed-out "0".
   const isOpen = !pinnedMode && openReviewSongId === chart.id;
 
   const handlePost = async (e: React.FormEvent) => {
@@ -115,19 +116,21 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
         <button
           type="button"
           className={styles.refreshBtn}
-          disabled={cooldownSec > 0}
-          onClick={() => void refreshSongReviewsManual(chart.id)}
+          disabled={!isError && cooldownSec > 0}
+          onClick={() => void (isError ? retryReviewsFetch(chart.id) : refreshSongReviewsManual(chart.id))}
         >
           <IconRefresh size={13} />
           <span>
-            {cooldownSec > 0
-              ? t('reviews.refreshCooldown', { time: formatDuration(cooldownSec, locale) })
-              : t('reviews.refresh')}
+            {isError
+              ? t('reviews.retry')
+              : cooldownSec > 0
+                ? t('reviews.refreshCooldown', { time: formatDuration(cooldownSec, locale) })
+                : t('reviews.refresh')}
           </span>
         </button>
       </div>
 
-      {session.connected && (
+      {session.connected ? (
         <div className={styles.composeBox}>
           {isOwnChart ? (
             <p className={styles.composeHint}>{t('reviews.cannotReviewOwn')}</p>
@@ -180,6 +183,9 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
                 onChange={(e) => setComment(e.target.value)}
               />
               <div className={styles.composeActions}>
+                <span className={`${styles.charCount} tabular-nums`}>
+                  {t('reviews.charCount', { count: comment.length })}
+                </span>
                 {composeError && <span className={styles.errorText}>{composeError}</span>}
                 <button
                   type="submit"
@@ -192,11 +198,41 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
             </form>
           )}
         </div>
+      ) : (
+        showContextHeading &&
+        !isError && (
+          <div className={styles.signInBar}>
+            <span className={styles.signInPrompt}>
+              {isLoaded && total === 0
+                ? t('reviews.signInPromptEmpty')
+                : t('reviews.signInPromptMore')}
+            </span>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={session.loginActive}
+              onClick={() => void startLogin()}
+            >
+              {session.loginActive ? t('account.signingIn') : t('account.signIn')}
+            </button>
+          </div>
+        )
       )}
 
       <div className={showContextHeading ? styles.scrollList : styles.inlineList}>
         {isLoading && <p className={styles.stateMsg}>{t('reviews.loading')}</p>}
-        {isError && <p className={styles.errorText}>{t('reviews.error')}</p>}
+        {isError && (
+          <div className={styles.errorStateRow}>
+            <p className={styles.errorText}>{t('reviews.error')}</p>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => void retryReviewsFetch(chart.id)}
+            >
+              {t('reviews.retry')}
+            </button>
+          </div>
+        )}
         {isLoaded && total === 0 && <p className={styles.stateMsg}>{t('reviews.empty')}</p>}
         {isLoaded &&
           reviews.map((rev) => {
@@ -259,7 +295,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
           <IconComment size={14} />
           <span className="tabular-nums">{countDisplay}</span>
         </span>
-        {(total > 0 || session.connected) && renderReviewBody(false)}
+        {(total > 0 || session.connected || isError) && renderReviewBody(false)}
       </>
     );
   }
@@ -268,26 +304,27 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
     <Popover.Root
       open={isOpen}
       onOpenChange={(next) => {
-        if (!canOpen && next) return;
-        setOpenReviewSongId(next ? chart.id : null);
-        if (next) enqueueReviewsFetch(chart.id, true);
+        if (next) {
+          setOpenReviewSongId(chart.id);
+          if (isError) void retryReviewsFetch(chart.id);
+          else enqueueReviewsFetch(chart.id, true);
+        } else if (useSessionStore.getState().openReviewSongId === chart.id) {
+          setOpenReviewSongId(null);
+        }
       }}
     >
       <Popover.Trigger asChild>
         <button
           type="button"
-          className={`${styles.toggleBtn} ${!canOpen ? styles.toggleZeroDisabled : ''}`}
+          className={`${styles.toggleBtn} ${isError ? styles.toggleError : ''}`}
           aria-label={toggleAria}
-          disabled={!canOpen}
           data-testid={`review-toggle-${chart.id}`}
         >
           <IconComment size={14} />
           <span className="tabular-nums">{countDisplay}</span>
-          {canOpen && (
-            <span className={`${styles.chevron} ${isOpen ? styles.chevronOpen : ''}`}>
-              <IconChevronDown size={13} />
-            </span>
-          )}
+          <span className={`${styles.chevron} ${isOpen ? styles.chevronOpen : ''}`}>
+            <IconChevronDown size={13} />
+          </span>
         </button>
       </Popover.Trigger>
       <Popover.Portal>

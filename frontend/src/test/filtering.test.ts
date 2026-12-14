@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatReviewDate,
   parseRawChart,
   sanitizeAvatarURL,
   sanitizeCoverURL,
+  tokenizeDescription,
   isSafeHttpURL,
 } from '../lib/chartModel';
 import { computeFilteredResults, type FilterContext } from '../lib/filtering';
@@ -84,6 +86,32 @@ describe('chartModel & URL sanitization', () => {
       'https://spinshare.b-cdn.net/uploads/thumbnail/spinshare_bbbb2222.jpg',
     );
     expect(parsed[0].ratings[4]).toBe(48);
+
+    // RemiXD + hasExpertDifficulty + Symfony DateTime reviewDate + safe Markdown links
+    const rmx = parseRawChart({
+      id: 999,
+      title: 'RemiXD Test',
+      hasExpertDifficulty: true,
+      expertDifficulty: 30,
+      hasRemiXDDifficulty: true,
+      remiXDDifficulty: 62,
+    })!;
+    expect(rmx.hasDifficulty[3]).toBe(true);
+    expect(rmx.ratings[3]).toBe(30);
+    expect(rmx.hasDifficulty[5]).toBe(true);
+    expect(rmx.ratings[5]).toBe(62);
+
+    expect(
+      formatReviewDate({ date: '2026-12-13 19:33:22.000000', timezone_type: 3, timezone: 'UTC' }),
+    ).toBe('2026-12-13');
+    expect(formatReviewDate(null)).toBe('');
+
+    const tokens = tokenizeDescription('hi [gav](https://spinsha.re/user/624). and [bad](javascript:alert(1))');
+    expect(tokens).toEqual([
+      { type: 'text', value: 'hi ' },
+      { type: 'link', value: 'gav', href: 'https://spinsha.re/user/624' },
+      { type: 'text', value: '. and [bad](javascript:alert(1))' },
+    ]);
   });
 });
 

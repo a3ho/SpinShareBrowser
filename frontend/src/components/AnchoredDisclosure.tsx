@@ -6,6 +6,7 @@ interface AnchoredDisclosureProps {
   fallbackPreviewLines: number;
   expandAriaLabel: string;
   collapseAriaLabel: string;
+  expandHintLabel?: string;
   className?: string;
   children: React.ReactNode;
 }
@@ -25,6 +26,7 @@ export const AnchoredDisclosure: React.FC<AnchoredDisclosureProps> = ({
   fallbackPreviewLines,
   expandAriaLabel,
   collapseAriaLabel,
+  expandHintLabel,
   className,
   children,
 }) => {
@@ -194,6 +196,11 @@ export const AnchoredDisclosure: React.FC<AnchoredDisclosureProps> = ({
         >
           {children}
         </div>
+        {overflows && !expanded && expandHintLabel && (
+          <span className={styles.expandHint} aria-hidden="true">
+            {expandHintLabel}
+          </span>
+        )}
       </div>
     </div>
   );

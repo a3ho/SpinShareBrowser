@@ -1,4 +1,4 @@
-export type DifficultyIndex = 0 | 1 | 2 | 3 | 4;
+export type DifficultyIndex = 0 | 1 | 2 | 3 | 4 | 5;
 
 export interface DifficultySpec {
   index: DifficultyIndex;
@@ -13,6 +13,7 @@ export const DIFFICULTIES: readonly DifficultySpec[] = [
   { index: 2, shortLabel: 'H', hasKey: 'hasHardDifficulty', ratingKey: 'hardDifficulty' },
   { index: 3, shortLabel: 'EX', hasKey: 'hasExtremeDifficulty', ratingKey: 'expertDifficulty' },
   { index: 4, shortLabel: 'XD', hasKey: 'hasXDDifficulty', ratingKey: 'XDDifficulty' },
+  { index: 5, shortLabel: 'RMX', hasKey: 'hasRemiXDDifficulty', ratingKey: 'remiXDDifficulty' },
 ] as const;
 
 export interface ChartDLC {
@@ -37,8 +38,8 @@ export interface ChartItem {
   tags: string[];
   tagKeys: string[]; // lowercased trimmed keys
   coverCandidates: string[];
-  hasDifficulty: [boolean, boolean, boolean, boolean, boolean];
-  ratings: [number | null, number | null, number | null, number | null, number | null];
+  hasDifficulty: [boolean, boolean, boolean, boolean, boolean, boolean];
+  ratings: [number | null, number | null, number | null, number | null, number | null, number | null];
   dlc: ChartDLC | null;
   // Normalized lowercase search fields
   searchTitle: string;
@@ -96,6 +97,23 @@ export function sanitizeAvatarURL(raw: unknown): string | null {
     const host = u.hostname.toLowerCase();
     if (u.protocol !== 'https:') return null;
     if (host !== 'spinsha.re' && host !== 'spinshare.b-cdn.net') return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeVideoThumbURL(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const u = new URL(trimmed);
+    const host = u.hostname.toLowerCase();
+    if (u.protocol !== 'https:') return null;
+    if (host !== 'i.ytimg.com' && host !== 'spinshare.b-cdn.net' && host !== 'spinsha.re') {
+      return null;
+    }
     return u.toString();
   } catch {
     return null;
@@ -262,16 +280,26 @@ export function parseRawChart(raw: Record<string, unknown>): ChartItem | null {
     covers.push(`https://spinshare.b-cdn.net/uploads/thumbnail/${fileReference.toLowerCase()}.jpg`);
   }
 
-  const hasDiff: [boolean, boolean, boolean, boolean, boolean] = [false, false, false, false, false];
-  const ratings: [number | null, number | null, number | null, number | null, number | null] = [
-    null,
-    null,
-    null,
-    null,
-    null,
+  const hasDiff: [boolean, boolean, boolean, boolean, boolean, boolean] = [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
   ];
+  const ratings: [
+    number | null,
+    number | null,
+    number | null,
+    number | null,
+    number | null,
+    number | null,
+  ] = [null, null, null, null, null, null];
   for (const spec of DIFFICULTIES) {
-    hasDiff[spec.index] = Boolean(raw[spec.hasKey]);
+    hasDiff[spec.index] = Boolean(
+      raw[spec.hasKey] || (spec.index === 3 && raw.hasExpertDifficulty),
+    );
     const rVal = raw[spec.ratingKey];
     if (rVal !== null && rVal !== undefined && rVal !== '') {
       const n = Number(rVal);
@@ -316,18 +344,32 @@ export interface DescriptionToken {
   href?: string;
 }
 
-const DESC_URL_RE = /https?:\/\/[^\s<>"'`]+/gi;
+// Matches either a safe Markdown link `[label](https://...)` or a bare http(s) URL.
+const DESC_LINK_RE = /\[([^\]\r\n]{1,160})\]\((https?:\/\/[^\s)<>"]+)\)|https?:\/\/[^\s<>"'`]+/gi;
 const TRAILING_PUNCT_RE = /[.,!?;:\u3002\uff0c\uff01\uff1f\uff1b\uff1a]+$/;
 
 export function tokenizeDescription(text: string): DescriptionToken[] {
   const tokens: DescriptionToken[] = [];
   let lastIndex = 0;
-  DESC_URL_RE.lastIndex = 0;
+  DESC_LINK_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = DESC_URL_RE.exec(text)) !== null) {
+  while ((match = DESC_LINK_RE.exec(text)) !== null) {
     if (match.index > lastIndex) {
       tokens.push({ type: 'text', value: text.slice(lastIndex, match.index) });
     }
+    if (match[1] !== undefined && match[2] !== undefined) {
+      // Markdown link [label](url)
+      const label = match[1].trim() || match[2];
+      const safe = isSafeHttpURL(match[2]);
+      if (safe) {
+        tokens.push({ type: 'link', value: label, href: safe });
+      } else {
+        tokens.push({ type: 'text', value: match[0] });
+      }
+      lastIndex = match.index + match[0].length;
+      continue;
+    }
+
     let rawUrl = match[0];
     let tail = '';
     const punct = rawUrl.match(TRAILING_PUNCT_RE);
@@ -369,10 +411,22 @@ export function tokenizeDescription(text: string): DescriptionToken[] {
   return tokens;
 }
 
-export function formatReviewDate(raw: string): string {
+export function formatReviewDate(raw: unknown): string {
   if (!raw) return '';
+  let str = '';
+  if (typeof raw === 'string') {
+    str = raw;
+  } else if (typeof raw === 'object' && raw !== null && 'date' in (raw as Record<string, unknown>)) {
+    str = String((raw as Record<string, unknown>).date ?? '');
+  } else if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const d = new Date(raw > 1e12 ? raw : raw * 1000);
+    return Number.isFinite(d.getTime()) ? formatDateInBerlin(d) : '';
+  } else {
+    return '';
+  }
   // Strip any " · Europe/Berlin" timezone suffix while preserving date text.
-  const cleaned = raw.replace(/\s*·\s*Europe\/Berlin$/i, '').trim();
+  const cleaned = str.replace(/\s*·\s*Europe\/Berlin$/i, '').trim();
+  if (!cleaned) return '';
   const match = cleaned.match(/^(\d{4}-\d{2}-\d{2})/);
   if (match) return match[1];
   const d = new Date(cleaned);

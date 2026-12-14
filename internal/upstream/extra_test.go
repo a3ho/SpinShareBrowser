@@ -167,3 +167,53 @@ func TestPostReviewWarmsGetAndDetectsExpiredSession(t *testing.T) {
 		t.Fatalf("expected session_expired on anonymous home notifications, got %v", err)
 	}
 }
+
+func TestGetSongReviewsParsesProductionSymfonyDateTimeObjects(t *testing.T) {
+	// Mirrors exact live spinsha.re payload for /api/song/15545/reviews (average:false + non-empty reviews + Symfony DateTime object).
+	client, _ := setupUpstreamTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/song/15545/reviews" {
+			w.WriteHeader(404)
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"version": 1,
+			"status": 200,
+			"data": {
+				"average": false,
+				"reviews": [
+					{
+						"id": 22558,
+						"user": {"id": 739, "username": "groggo", "avatar": "https://spinsha.re/uploads/avatar/671b0e5a7eab9.png"},
+						"recommended": true,
+						"comment": "hello",
+						"reviewDate": {"date": "2026-12-13 19:33:22.000000", "timezone_type": 3, "timezone": "UTC"}
+					},
+					{
+						"id": 22559,
+						"user": {"id": 740, "username": "ratingOnly", "avatar": null},
+						"recommended": false,
+						"comment": null,
+						"reviewDate": "2026-12-14T00:00:00Z"
+					}
+				]
+			}
+		}`))
+	}))
+
+	res, err := client.GetSongReviews(context.Background(), 15545)
+	if err != nil {
+		t.Fatalf("GetSongReviews failed on production DateTime payload: %v", err)
+	}
+	if res.Average != nil {
+		t.Fatalf("expected nil average for average:false, got %v", *res.Average)
+	}
+	if len(res.Reviews) != 2 {
+		t.Fatalf("expected 2 reviews, got %d", len(res.Reviews))
+	}
+	if res.Reviews[0].ReviewDate != "2026-12-13 19:33:22.000000" || res.Reviews[0].Username != "groggo" {
+		t.Fatalf("unexpected review[0]: %+v", res.Reviews[0])
+	}
+	if res.Reviews[1].Comment != "" || res.Reviews[1].Avatar != "" || res.Reviews[1].ReviewDate != "2026-12-14T00:00:00Z" {
+		t.Fatalf("unexpected review[1]: %+v", res.Reviews[1])
+	}
+}

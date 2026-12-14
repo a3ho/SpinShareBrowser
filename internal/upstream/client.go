@@ -303,10 +303,10 @@ func (c *Client) GetSongReviews(ctx context.Context, songID int64) (ReviewsRespo
 		return ReviewsResponse{}, &UpstreamError{Code: "invalid_response", Message: "missing reviews array with non-false average"}
 	}
 	var rawList []struct {
-		ID          int64  `json:"id"`
-		Recommended bool   `json:"recommended"`
-		Comment     string `json:"comment"`
-		ReviewDate  string `json:"reviewDate"`
+		ID          int64           `json:"id"`
+		Recommended bool            `json:"recommended"`
+		Comment     string          `json:"comment"`
+		ReviewDate  json.RawMessage `json:"reviewDate"`
 		User        struct {
 			ID       int64  `json:"id"`
 			Username string `json:"username"`
@@ -324,10 +324,39 @@ func (c *Client) GetSongReviews(ctx context.Context, songID int64) (ReviewsRespo
 			Avatar:      r.User.Avatar,
 			Recommended: r.Recommended,
 			Comment:     r.Comment,
-			ReviewDate:  r.ReviewDate,
+			ReviewDate:  parseFlexibleDate(r.ReviewDate),
 		})
 	}
 	return res, nil
+}
+
+// parseFlexibleDate parses SpinShare's Symfony DateTime JSON object
+// ({"date":"2026-12-13 19:33:22.000000","timezone_type":3,"timezone":"UTC"}),
+// plain ISO/YMD strings, numeric unix timestamps, or null into a clean date string.
+func parseFlexibleDate(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var str string
+	if err := json.Unmarshal(trimmed, &str); err == nil {
+		return strings.TrimSpace(str)
+	}
+	var obj struct {
+		Date string `json:"date"`
+	}
+	if err := json.Unmarshal(trimmed, &obj); err == nil && strings.TrimSpace(obj.Date) != "" {
+		return strings.TrimSpace(obj.Date)
+	}
+	var num float64
+	if err := json.Unmarshal(trimmed, &num); err == nil && num > 0 {
+		sec := int64(num)
+		if sec > 1e12 {
+			sec /= 1000
+		}
+		return time.Unix(sec, 0).UTC().Format("2006-01-02 15:04:05")
+	}
+	return ""
 }
 
 // ListMyPlaylists returns the signed-in user's playlists via GET /api/user/{id}/playlists.

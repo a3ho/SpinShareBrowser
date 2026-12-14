@@ -93,3 +93,20 @@ export function handleUpstreamError(
       return translate(locale, fallbackKey);
   }
 }
+
+/**
+ * Localizes installation/deletion error codes so non-English UIs never expose raw Go errors.
+ */
+export function formatInstallError(code: string, rawMsg: string, locale: Locale): string {
+  const combined = `${code} ${rawMsg}`.toLowerCase();
+  if (combined.includes('installation_recovery_required')) {
+    return translate(locale, 'install.recoveryNeeded');
+  }
+  if (combined.includes('installer_busy')) {
+    return translate(locale, 'install.errBusy');
+  }
+  if (combined.includes('delete') || code === 'delete_failed') {
+    return translate(locale, 'install.errDeleteFailed');
+  }
+  return translate(locale, 'install.errFailed');
+}

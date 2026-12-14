@@ -20,7 +20,7 @@ import {
 export type PageSizeOption = 10 | 20 | 30 | 'all';
 
 export const DEFAULT_CRITERIA: BaseCriteria = {
-  difficulties: [4],
+  difficulties: [4, 5],
   minRating: 0,
   maxRating: 99,
   datePreset: '7',
@@ -206,14 +206,12 @@ export const useFilterStore = create<FilterStoreState>((set, get) => ({
       set({ validationError: err });
       return false;
     }
-    const changed = !criteriaEqual(s.draft, s.applied);
     set({
       applied: { ...s.draft, difficulties: [...s.draft.difficulties] },
       hasApplied: true,
       validationError: null,
       page: 1,
       visibleCount: 20,
-      ...(changed ? { searchQuery: '' } : {}),
     });
     return true;
   },
@@ -221,6 +219,7 @@ export const useFilterStore = create<FilterStoreState>((set, get) => ({
   resetFilters: () =>
     set({
       draft: { ...DEFAULT_CRITERIA, difficulties: [...DEFAULT_CRITERIA.difficulties] },
+      applied: { ...DEFAULT_CRITERIA, difficulties: [...DEFAULT_CRITERIA.difficulties] },
       validationError: null,
       searchQuery: '',
       searchScopes: [...ALL_SCOPES],
@@ -228,6 +227,8 @@ export const useFilterStore = create<FilterStoreState>((set, get) => ({
       installFilter: 'all',
       sortBy: 'date',
       sortDir: 'desc',
+      page: 1,
+      visibleCount: 20,
     }),
 
   setSearchQuery: (q) => set({ searchQuery: q, page: 1, visibleCount: 20 }),

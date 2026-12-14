@@ -51,7 +51,7 @@ function startStaticServer(rootDir) {
       res.writeHead(200, {
         'Content-Type': MIME[ext] || 'application/octet-stream',
         'Content-Security-Policy':
-          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://spinshare.b-cdn.net https://spinsha.re data:; media-src 'self' https://spinshare.b-cdn.net; connect-src 'self' https://spinsha.re https://spinshare.b-cdn.net; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://spinshare.b-cdn.net https://spinsha.re https://i.ytimg.com data:; media-src 'self' https://spinshare.b-cdn.net; connect-src 'self' https://spinsha.re https://spinshare.b-cdn.net; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       });
       fs.createReadStream(filePath).pipe(res);
     });
@@ -317,7 +317,8 @@ function buildMockInitScript(initialLang, connected) {
       getUserTab: async (_uid, tab) => {
         if (tab === 'charts') return JSON.stringify([sampleCharts[0], sampleCharts[4]]);
         if (tab === 'playlists') return JSON.stringify(playlists);
-        if (tab === 'reviews') return JSON.stringify([{ id: 9001, recommended: true, comment: 'Great groove!', reviewDate: today, song: { id: 1002, title: 'Velvet Midnight' } }]);
+        if (tab === 'reviews') return JSON.stringify([{ id: 9001, recommended: true, comment: 'Great groove!', reviewDate: { date: today + ' 11:00:00.000000', timezone_type: 3, timezone: 'UTC' }, song: { id: 1002, title: 'Velvet Midnight' } }]);
+        if (tab === 'spinplays') return JSON.stringify([{ id: 4100, videoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', videoThumbnail: '', submitDate: { date: today + ' 10:00:00.000000', timezone_type: 3, timezone: 'UTC' } }]);
         return JSON.stringify([]);
       },
       getSongReviews: async (sid) => reviews[sid] || { average: null, reviews: [] },
@@ -519,6 +520,13 @@ async function run() {
       const myProfileLabel = lang === 'en' ? 'My profile' : '个人主页';
       await page.getByRole('button', { name: myProfileLabel, exact: true }).click();
       await page.waitForSelector('text=they/them', { timeout: 5000 });
+      // Verify Reviews and SpinPlays tabs render production Symfony DateTime objects cleanly without crashing!
+      const revTabLabel = lang === 'en' ? 'Reviews' : '评论';
+      await page.getByRole('tab', { name: revTabLabel }).click();
+      await page.waitForSelector('text=Great groove!', { timeout: 5000 });
+      await page.getByRole('tab', { name: 'SpinPlays' }).click();
+      const watchLabel = lang === 'en' ? 'Watch video' : '观看视频';
+      await page.waitForSelector(`text=${watchLabel}`, { timeout: 5000 });
       await assertLayoutAndA11y(page, `${lang}@profile-view`);
       const backLabel = lang === 'en' ? 'Back to chart browser' : '返回谱面浏览';
       await page.getByRole('button', { name: backLabel }).click();
@@ -535,6 +543,48 @@ async function run() {
       await assertLayoutAndA11y(page, `${lang}@chart-overlay`);
       await page.keyboard.press('Escape');
 
+      await ctx.close();
+    }
+
+    // 2. Signed-out UX check: topbar sign-in button + clicking 0-review button opens clear sign-in guidance
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+      await ctx.addInitScript(buildMockInitScript('zh-CN', false));
+      const page = await ctx.newPage();
+      page.on('pageerror', (e) => errors.push(`[signed-out] pageerror: ${e.message}`));
+      page.on('console', (msg) => {
+        if (msg.type() === 'error') errors.push(`[signed-out] console.error: ${msg.text()}`);
+      });
+      const coverColors = {
+        spinshare_0001aaaa: ['#6d28d9', '#ec4899', 'HD'],
+        spinshare_0002bbbb: ['#0f766e', '#38bdf8', 'VM'],
+        spinshare_0003cccc: ['#b91c1c', '#f59e0b', 'CO'],
+        spinshare_0004dddd: ['#4338ca', '#a855f7', 'ME'],
+        spinshare_0005eeee: ['#1d4ed8', '#14b8a6', 'SH'],
+      };
+      await page.route('https://**/*', (route) => {
+        const reqUrl = route.request().url();
+        const match = reqUrl.match(/\/uploads\/thumbnail\/(spinshare_[a-f0-9]+)\.jpg$/i);
+        if (match && coverColors[match[1]]) {
+          const [c1, c2, lbl] = coverColors[match[1]];
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs><rect width="240" height="240" fill="url(#g)"/><circle cx="120" cy="120" r="56" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="6"/><text x="120" y="132" text-anchor="middle" fill="#ffffff" font-family="Segoe UI,sans-serif" font-size="38" font-weight="700">${lbl}</text></svg>`;
+          return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: svg });
+        }
+        return route.abort();
+      });
+      await page.goto(url, { waitUntil: 'networkidle' });
+      await page.waitForSelector('text=Velvet Midnight', { timeout: 10000 });
+      await page.getByTestId('topbar-sign-in').waitFor({ state: 'visible' });
+      // Song 1002 has 0 reviews and user is signed out: review button must still be clickable and explain how to post!
+      await page.getByTestId('review-toggle-1002').click();
+      await page.waitForSelector('text=登录 SpinShare 账号即可发表第一条评论', { timeout: 5000 });
+      await assertLayoutAndA11y(page, 'zh-CN@signed-out-zero-review-popover');
+      if (screenshotDir) {
+        await page.screenshot({
+          path: path.join(screenshotDir, 'signed-out-zero-review-zh-CN.png'),
+          fullPage: false,
+        });
+      }
       await ctx.close();
     }
 

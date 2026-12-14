@@ -7,7 +7,7 @@ import {
   type ChartItem,
 } from '../lib/chartModel';
 import { getBridge } from '../lib/bridge';
-import { handleUpstreamError } from '../lib/upstreamErrors';
+import { formatInstallError, handleUpstreamError } from '../lib/upstreamErrors';
 import {
   IconBookmark,
   IconDisc,
@@ -291,6 +291,7 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
                 rating >= applied.minRating &&
                 rating <= applied.maxRating;
               const isXD = spec.index === 4;
+              const isRMX = spec.index === 5;
               return (
                 <span
                   key={spec.index}
@@ -298,6 +299,7 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
                     styles.levelBadge,
                     matched ? styles.levelMatched : styles.levelMuted,
                     matched && isXD ? styles.levelXD : '',
+                    matched && isRMX ? styles.levelRMX : '',
                   ]
                     .filter(Boolean)
                     .join(' ')}
@@ -346,6 +348,7 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
                 fallbackPreviewLines={4.5}
                 expandAriaLabel={t('card.expandNote', { title: chart.title })}
                 collapseAriaLabel={t('card.collapseNote', { title: chart.title })}
+                expandHintLabel={t('card.expandHint')}
                 className={styles.description}
               >
                 {descriptionTokens.map((tok, i) =>
@@ -512,12 +515,12 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
       )}
       {lastError && !activeJob && (
         <p className={styles.cardError} role="alert">
-          {lastError.message}
+          {formatInstallError(lastError.code, lastError.message, locale)}
         </p>
       )}
       {deleteError && (
         <p className={styles.cardError} role="alert">
-          {deleteError}
+          {formatInstallError('delete_failed', deleteError, locale)}
         </p>
       )}
 
