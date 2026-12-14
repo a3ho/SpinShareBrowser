@@ -71,20 +71,23 @@ export const AuthModal: React.FC = () => {
       if (session.savedUsername && !username) {
         setUsername(session.savedUsername);
       }
-      window.setTimeout(() => {
-        if (session.savedUsername) {
-          passInputRef.current?.focus();
-        } else {
-          userInputRef.current?.focus();
-        }
-      }, 40);
+      // For non-dialog onboarding stage, synchronously focus only if the user has not focused another input yet.
+      if (
+        isOnboarding &&
+        (!document.activeElement ||
+          document.activeElement === document.body ||
+          document.activeElement === document.documentElement)
+      ) {
+        const hasUser = Boolean(session.savedUsername || username.trim());
+        (hasUser ? passInputRef.current : userInputRef.current)?.focus({ preventScroll: true });
+      }
     } else {
       setPassword('');
       setSubmitting(false);
       setErrorCode('');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible]);
+  }, [visible, isOnboarding]);
 
   // Close automatically the moment sign-in succeeds from any channel.
   useEffect(() => {
@@ -428,6 +431,11 @@ export const AuthModal: React.FC = () => {
           className={styles.modalCard}
           aria-describedby={undefined}
           data-testid="auth-modal"
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            const hasUser = Boolean(session.savedUsername || username.trim());
+            (hasUser ? passInputRef.current : userInputRef.current)?.focus({ preventScroll: true });
+          }}
           onCloseAutoFocus={(e) => e.preventDefault()}
         >
           <Dialog.Title className="sr-only">{t('auth.onboardingTitle')}</Dialog.Title>
