@@ -57,6 +57,7 @@ type Config struct {
 	PlayerVolume              float64     `json:"playerVolume"`
 	WindowSize                *WindowSize `json:"windowSize"`
 	AutoUpdateCharts          bool        `json:"autoUpdateCharts"`
+	LoginPromptDismissed      bool        `json:"loginPromptDismissed"`
 }
 
 // DefaultConfig returns a fresh Config with canonical defaults and a random 32-hex revision.
@@ -77,6 +78,7 @@ func DefaultConfig() (Config, error) {
 		PlayerVolume:              1.0,
 		WindowSize:                nil,
 		AutoUpdateCharts:          false,
+		LoginPromptDismissed:      false,
 	}, nil
 }
 
@@ -303,6 +305,11 @@ func (s *Store) SetAutoUpdateCharts(enabled bool) (Config, error) {
 	return s.updateSimple(func(c *Config) { c.AutoUpdateCharts = enabled })
 }
 
+// SetLoginPromptDismissed records whether the user dismissed the initial onboarding sign-in screen.
+func (s *Store) SetLoginPromptDismissed(dismissed bool) (Config, error) {
+	return s.updateSimple(func(c *Config) { c.LoginPromptDismissed = dismissed })
+}
+
 // SetWindowSize saves the window geometry.
 func (s *Store) SetWindowSize(ws *WindowSize) (Config, error) {
 	if ws != nil {
@@ -411,6 +418,7 @@ func ParseConfigBytes(raw []byte) (Config, error) {
 		"playerVolume":              true,
 		"windowSize":                true,
 		"autoUpdateCharts":          true,
+		"loginPromptDismissed":      true,
 	}
 	if schemaVer == LegacySchemaVer {
 		allowed["token"] = true
@@ -488,6 +496,11 @@ func ParseConfigBytes(raw []byte) (Config, error) {
 	if v, ok := obj["autoUpdateCharts"]; ok {
 		if err := json.Unmarshal(v, &cfg.AutoUpdateCharts); err != nil {
 			return Config{}, fmt.Errorf("%w: invalid autoUpdateCharts", ErrInvalidConfig)
+		}
+	}
+	if v, ok := obj["loginPromptDismissed"]; ok {
+		if err := json.Unmarshal(v, &cfg.LoginPromptDismissed); err != nil {
+			return Config{}, fmt.Errorf("%w: invalid loginPromptDismissed", ErrInvalidConfig)
 		}
 	}
 	if v, ok := obj["playerVolume"]; ok {

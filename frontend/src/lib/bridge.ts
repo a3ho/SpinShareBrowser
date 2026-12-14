@@ -73,6 +73,7 @@ export interface BridgeAPI {
   setPlayerVolume(vol: number): Promise<Config>;
   setPlayerShortcutHintShown(): Promise<Config>;
   setAutoUpdateCharts(enabled: boolean): Promise<Config>;
+  dismissLoginPrompt(dismissed: boolean): Promise<Config>;
   chooseInstallDirectory(expectedRevision: string): Promise<ChooseDirectoryResult>;
   restoreDefaultDirectory(expectedRevision: string): Promise<Config>;
   confirmInstallDirectory(expectedRevision: string): Promise<Config>;
@@ -92,6 +93,9 @@ export interface BridgeAPI {
   runAutoUpdate(): Promise<AutoUpdateResult>;
   resolvePreviewAudio(fileReference: string, updateHash: string): Promise<PreviewResolveResult>;
   getSessionStatus(): Promise<SessionStatus>;
+  loginWithPassword(username: string, password: string, keepSignedIn: boolean): Promise<SessionStatus>;
+  cancelLogin(): Promise<void>;
+  focusWebLogin(): Promise<void>;
   startLogin(): Promise<void>;
   logout(): Promise<void>;
   getUser(userId: number): Promise<string>;
@@ -125,6 +129,7 @@ const wailsBridge: BridgeAPI = {
   setPlayerVolume: (v) => Backend.SetPlayerVolume(v),
   setPlayerShortcutHintShown: () => Backend.SetPlayerShortcutHintShown(),
   setAutoUpdateCharts: (e) => Backend.SetAutoUpdateCharts(e),
+  dismissLoginPrompt: (d) => Backend.DismissLoginPrompt(d),
   chooseInstallDirectory: (rev) => Backend.ChooseInstallDirectory(rev),
   restoreDefaultDirectory: (rev) => Backend.RestoreDefaultDirectory(rev),
   confirmInstallDirectory: (rev) => Backend.ConfirmInstallDirectory(rev),
@@ -144,6 +149,9 @@ const wailsBridge: BridgeAPI = {
   runAutoUpdate: () => Backend.RunAutoUpdate(),
   resolvePreviewAudio: (ref, hash) => Backend.ResolvePreviewAudio(ref, hash),
   getSessionStatus: () => Backend.GetSessionStatus(),
+  loginWithPassword: (u, p, keep) => Backend.LoginWithPassword(u, p, keep),
+  cancelLogin: () => Backend.CancelLogin(),
+  focusWebLogin: () => Backend.FocusWebLogin(),
   startLogin: () => Backend.StartLogin(),
   logout: () => Backend.Logout(),
   getUser: (uid) => Backend.GetUser(uid),

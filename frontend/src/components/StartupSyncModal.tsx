@@ -11,6 +11,7 @@ export function StartupSyncModal() {
   const t = useT();
   const locale = useAppStore((s) => s.locale);
   const windowAction = useAppStore((s) => s.windowAction);
+  const onboardingAuthActive = useAppStore((s) => s.onboardingAuthActive);
 
   const open = useCatalogStore((s) => s.startupOpen);
   const mode = useCatalogStore((s) => s.startupMode);
@@ -39,7 +40,7 @@ export function StartupSyncModal() {
     return () => window.clearInterval(id);
   }, [open, mode, status?.retryAfterSeconds]);
 
-  if (!open) return null;
+  if (!open || onboardingAuthActive) return null;
 
   const hasLocal = Boolean(status?.hasData);
   const receivedMB = (Math.max(0, progress.bytesReceived) / (1024 * 1024)).toFixed(2);

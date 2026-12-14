@@ -37,6 +37,10 @@ import * as upstream$0 from "../upstream/models.js";
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function CancelLogin(): $CancellablePromise<void> {
+    return $Call.ByID(1299184361);
+}
+
 export function CheckInstallations(expectedRevision: string, charts: installer$0.ChartCheckRequest[]): $CancellablePromise<installer$0.ChartCheckResult[]> {
     return $Call.ByID(1425662391, expectedRevision, charts).then(($result: any) => {
         return $$createType1($result);
@@ -87,10 +91,20 @@ export function DeleteReview(songID: number, reviewID: number): $CancellableProm
     return $Call.ByID(467236949, songID, reviewID);
 }
 
+export function DismissLoginPrompt(dismissed: boolean): $CancellablePromise<config$0.Config> {
+    return $Call.ByID(1159951829, dismissed).then(($result: any) => {
+        return $$createType3($result);
+    });
+}
+
 export function FetchNotifications(): $CancellablePromise<upstream$0.NotificationsResponse> {
     return $Call.ByID(1389059014).then(($result: any) => {
         return $$createType6($result);
     });
+}
+
+export function FocusWebLogin(): $CancellablePromise<void> {
+    return $Call.ByID(234812905);
 }
 
 export function GetActivity(): $CancellablePromise<installer$0.ActivitySnapshot> {
@@ -177,6 +191,12 @@ export function ListMyPlaylists(): $CancellablePromise<upstream$0.PlaylistSummar
 export function ListUserPlaylists(userID: number): $CancellablePromise<upstream$0.PlaylistSummary[]> {
     return $Call.ByID(1754640416, userID).then(($result: any) => {
         return $$createType18($result);
+    });
+}
+
+export function LoginWithPassword(username: string, password: string, keepSignedIn: boolean): $CancellablePromise<session$0.Status> {
+    return $Call.ByID(3001809954, username, password, keepSignedIn).then(($result: any) => {
+        return $$createType13($result);
     });
 }
 

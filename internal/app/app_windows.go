@@ -199,6 +199,14 @@ func Run(opts RunOptions) int {
 
 	svc = NewBackendService(cfgStore, catStore, instMgr, auSvc, prevSvc, sessStore, upClient)
 
+	// Silently renew saved DPAPI credentials when the 7-day REMEMBERME cookie is expired
+	// or approaching expiration, so users normally only need to sign in once.
+	if sessStore.NeedsProactiveRenew(time.Now().Unix()) {
+		go func() {
+			_ = sessStore.TryAutoRenew(context.Background(), false, 0)
+		}()
+	}
+
 	// Headless --no-browser mode (used by hosted installer upgrade/uninstall smoke tests).
 	if opts.NoBrowser {
 		ctrl, err := StartControlServer(cleanState, cfgStore.TempDir(), ControlHooks{

@@ -24,6 +24,8 @@ interface AppStoreState {
 
   // Modals & view navigation
   settingsOpen: boolean;
+  authModalOpen: boolean;
+  onboardingAuthActive: boolean;
   playlistsOpen: boolean;
   uploadOpen: boolean;
   syncPlaylistId: number | null;
@@ -39,6 +41,8 @@ interface AppStoreState {
     defaultGameDir: string;
     window: WindowState;
     pendingDialog?: HostDialog | null;
+    sessionConnected?: boolean;
+    sessionAutoRenewing?: boolean;
   }) => void;
   setConfig: (cfg: Config, targetDir?: string) => void;
   setWindowState: (ws: WindowState) => void;
@@ -46,6 +50,10 @@ interface AppStoreState {
   setHostDialog: (dlg: HostDialog | null) => void;
 
   setSettingsOpen: (open: boolean) => void;
+  openAuthModal: () => void;
+  closeAuthModal: () => void;
+  dismissOnboardingAuth: () => Promise<void>;
+  setOnboardingAuthActive: (active: boolean) => void;
   setPlaylistsOpen: (open: boolean) => void;
   setUploadOpen: (open: boolean) => void;
   setSyncPlaylistId: (id: number | null) => void;
@@ -76,6 +84,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   exiting: false,
 
   settingsOpen: false,
+  authModalOpen: false,
+  onboardingAuthActive: false,
   playlistsOpen: false,
   uploadOpen: false,
   syncPlaylistId: null,
@@ -86,6 +96,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setFromBootstrap: (data) => {
     const loc: Locale = data.config.language === 'en' ? 'en' : 'zh-CN';
     document.documentElement.lang = loc;
+    const showOnboarding =
+      !data.sessionConnected &&
+      !data.sessionAutoRenewing &&
+      !data.config.loginPromptDismissed;
     set({
       bootstrapped: true,
       version: data.version,
@@ -95,6 +109,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       defaultGameDir: data.defaultGameDir,
       windowState: data.window,
       hostDialog: data.pendingDialog ?? null,
+      onboardingAuthActive: showOnboarding,
     });
   },
 
@@ -113,6 +128,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setHostDialog: (dlg) => set({ hostDialog: dlg }),
 
   setSettingsOpen: (open) => set({ settingsOpen: open }),
+  openAuthModal: () => set({ settingsOpen: false, authModalOpen: true }),
+  closeAuthModal: () => set({ authModalOpen: false }),
+  setOnboardingAuthActive: (active) => set({ onboardingAuthActive: active }),
+  dismissOnboardingAuth: async () => {
+    set({ onboardingAuthActive: false });
+    try {
+      const updated = await getBridge().dismissLoginPrompt(true);
+      get().setConfig(updated);
+    } catch {
+      // Ignore persistence errors when dismissing onboarding.
+    }
+  },
   setPlaylistsOpen: (open) => set({ playlistsOpen: open }),
   setUploadOpen: (open) => set({ uploadOpen: open }),
   setSyncPlaylistId: (id) => set({ syncPlaylistId: id }),

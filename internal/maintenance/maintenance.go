@@ -445,10 +445,15 @@ func cleanupStateDir(stateDir, defaultGame, customGame string) int {
 		return code
 	}
 
-	// 6. DPAPI session.dat
+	// 6. DPAPI session.dat & credentials.dat
 	if code := planVerifiedFile(session.SessionFileName, func(p string, _ []byte) error {
 		return session.ValidateSessionFile(p)
 	}, session.MaxSessionBytes, false); code != ExitOK {
+		return code
+	}
+	if code := planVerifiedFile(session.CredentialsFileName, func(p string, _ []byte) error {
+		return session.ValidateCredentialsFile(p)
+	}, session.MaxCredentialsBytes, false); code != ExitOK {
 		return code
 	}
 

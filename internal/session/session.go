@@ -34,11 +34,17 @@ const (
 )
 
 var (
-	dpapiEntropy = []byte("SpinShareBrowser-session-v1")
+	dpapiEntropy      = []byte("SpinShareBrowser-session-v1")
+	dpapiCredsEntropy = []byte("SpinShareBrowser-creds-v1")
 
-	ErrNotConnected   = errors.New("not_connected")
-	ErrSessionExpired = errors.New("session_expired")
-	ErrInvalidSession = errors.New("invalid_session")
+	ErrNotConnected       = errors.New("not_connected")
+	ErrSessionExpired     = errors.New("session_expired")
+	ErrInvalidSession     = errors.New("invalid_session")
+	ErrInvalidCredentials = errors.New("invalid_credentials")
+	ErrAccountDisabled    = errors.New("account_disabled")
+	ErrWebLoginRequired   = errors.New("web_login_required")
+	ErrLoginCancelled     = errors.New("login_cancelled")
+	ErrLoginInProgress    = errors.New("login_in_progress")
 )
 
 // Identity stores the authenticated SpinShare user metadata.
@@ -68,10 +74,15 @@ type Data struct {
 
 // Status reports the public session status to the UI.
 type Status struct {
-	Connected   bool   `json:"connected"`
-	UserID      int64  `json:"userId"`
-	Username    string `json:"username"`
-	LoginActive bool   `json:"loginActive"`
+	Connected        bool   `json:"connected"`
+	UserID           int64  `json:"userId"`
+	Username         string `json:"username"`
+	LoginActive      bool   `json:"loginActive"`
+	WebLoginActive   bool   `json:"webLoginActive"`
+	AutoRenewEnabled bool   `json:"autoRenewEnabled"`
+	AutoRenewing     bool   `json:"autoRenewing"`
+	SavedUsername    string `json:"savedUsername,omitempty"`
+	NeedsReauth      bool   `json:"needsReauth,omitempty"`
 }
 
 // IsSpinShareDomain performs STRICT cookie domain matching:
@@ -188,19 +199,29 @@ func (q *WriteQueue) Do(ctx context.Context, fn func(context.Context) error) err
 	return err
 }
 
-// Store manages the DPAPI-encrypted session.dat, live Set-Cookie rotation, and the
-// SpinShareWeb HTTP client.
+// Store manages the DPAPI-encrypted session.dat, optional DPAPI-encrypted credentials.dat
+// for seamless 7-day auto-renewal, live Set-Cookie rotation, and the SpinShareWeb HTTP client.
 type Store struct {
-	stateDir    string
-	tempDir     string
-	origin      string
-	httpClient  *http.Client
-	writeQueue  *WriteQueue
+	stateDir   string
+	tempDir    string
+	origin     string
+	httpClient *http.Client
+	writeQueue *WriteQueue
 
-	mu          sync.RWMutex
-	data        *Data
-	loginActive bool
-	onChange    func(Status)
+	mu                 sync.RWMutex
+	data               *Data
+	creds              *SavedCredentials
+	loginActive        bool
+	webLoginActive     bool
+	autoRenewing       bool
+	needsReauth        bool
+	lastReauthUsername string
+	renewEpoch         uint64
+	onChange           func(Status)
+
+	loginMu     sync.Mutex
+	loginCancel context.CancelFunc
+	renewMu     sync.Mutex
 }
 
 // StoreOptions configures optional test overrides.
@@ -232,6 +253,7 @@ func NewStore(stateDir, tempDir string, opts StoreOptions) *Store {
 		writeQueue: NewWriteQueue(opts.WriteGap),
 		onChange:   opts.OnChange,
 	}
+	_ = s.loadCredentials()
 	_ = s.Load()
 	return s
 }
@@ -304,15 +326,19 @@ func (s *Store) Save(d Data) error {
 	return nil
 }
 
-// Clear removes session.dat from disk and clears in-memory credentials.
+// Clear removes session.dat and any saved auto-renew credentials from disk and memory.
 func (s *Store) Clear() error {
 	path := filepath.Join(s.stateDir, SessionFileName)
 	err := os.Remove(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	_ = os.Remove(filepath.Join(s.stateDir, CredentialsFileName))
 	s.mu.Lock()
 	s.data = nil
+	s.creds = nil
+	s.needsReauth = false
+	s.lastReauthUsername = ""
 	st := s.statusLocked()
 	cb := s.onChange
 	s.mu.Unlock()
@@ -338,10 +364,27 @@ func (s *Store) Expire() {
 	}
 }
 
-// SetLoginActive toggles the login-window-open indicator and notifies listeners.
+// SetLoginActive toggles the login-in-progress indicator and notifies listeners.
 func (s *Store) SetLoginActive(active bool) {
 	s.mu.Lock()
 	s.loginActive = active
+	st := s.statusLocked()
+	cb := s.onChange
+	s.mu.Unlock()
+	if cb != nil {
+		cb(st)
+	}
+}
+
+// SetWebLoginActive toggles the fallback web login window indicator and notifies listeners.
+func (s *Store) SetWebLoginActive(active bool) {
+	s.mu.Lock()
+	s.webLoginActive = active
+	if active {
+		s.loginActive = true
+	} else {
+		s.loginActive = false
+	}
 	st := s.statusLocked()
 	cb := s.onChange
 	s.mu.Unlock()
@@ -358,15 +401,24 @@ func (s *Store) Status() Status {
 }
 
 func (s *Store) statusLocked() Status {
-	if s.data == nil {
-		return Status{Connected: false, LoginActive: s.loginActive}
+	st := Status{
+		LoginActive:      s.loginActive || s.webLoginActive,
+		WebLoginActive:   s.webLoginActive,
+		AutoRenewEnabled: s.creds != nil,
+		AutoRenewing:     s.autoRenewing,
+		NeedsReauth:      s.needsReauth,
 	}
-	return Status{
-		Connected:   true,
-		UserID:      s.data.Identity.UserID,
-		Username:    s.data.Identity.Username,
-		LoginActive: s.loginActive,
+	if s.creds != nil {
+		st.SavedUsername = s.creds.Username
+	} else if s.lastReauthUsername != "" {
+		st.SavedUsername = s.lastReauthUsername
 	}
+	if s.data != nil {
+		st.Connected = true
+		st.UserID = s.data.Identity.UserID
+		st.Username = s.data.Identity.Username
+	}
+	return st
 }
 
 // CurrentIdentity returns the active user identity or ErrNotConnected.
@@ -381,8 +433,60 @@ func (s *Store) CurrentIdentity() (Identity, error) {
 
 // DoRequest sends an authenticated request to a path on the SpinShare origin,
 // merges any rotated Set-Cookie headers back to DPAPI session.dat, enforces the 4 MiB
-// page ceiling, and detects session expiry automatically.
+// page ceiling, and transparently auto-renews + replays once when saved credentials exist.
 func (s *Store) DoRequest(ctx context.Context, method, pathOrURL, contentType string, body io.Reader, timeout time.Duration) (statusCode int, finalURL *url.URL, respBody []byte, err error) {
+	// Buffer small request bodies (<= 1 MiB) so we can replay seamlessly if auto-renew triggers.
+	// Large streaming uploads (> 1 MiB, e.g., chart .zip) use the stream directly because their
+	// preceding GET /upload already verifies/renews the session.
+	var buffered []byte
+	replayable := body == nil
+	if body != nil {
+		switch b := body.(type) {
+		case *bytes.Reader:
+			if b.Len() <= 1<<20 {
+				buffered, _ = io.ReadAll(b)
+				replayable = true
+			}
+		case *bytes.Buffer:
+			if b.Len() <= 1<<20 {
+				buffered = append([]byte(nil), b.Bytes()...)
+				replayable = true
+			}
+		case *strings.Reader:
+			if b.Len() <= 1<<20 {
+				buffered, _ = io.ReadAll(b)
+				replayable = true
+			}
+		}
+	}
+
+	makeBody := func() io.Reader {
+		if replayable {
+			if len(buffered) == 0 {
+				return nil
+			}
+			return bytes.NewReader(buffered)
+		}
+		return body
+	}
+
+	s.mu.RLock()
+	epochBefore := s.renewEpoch
+	s.mu.RUnlock()
+
+	code, fURL, raw, reqErr := s.doRequestOnce(ctx, method, pathOrURL, contentType, makeBody(), timeout)
+	if errors.Is(reqErr, ErrSessionExpired) && replayable && s.HasSavedCredentials() {
+		if s.TryAutoRenew(ctx, true, epochBefore) {
+			return s.doRequestOnce(ctx, method, pathOrURL, contentType, makeBody(), timeout)
+		}
+	}
+	if errors.Is(reqErr, ErrSessionExpired) {
+		s.Expire()
+	}
+	return code, fURL, raw, reqErr
+}
+
+func (s *Store) doRequestOnce(ctx context.Context, method, pathOrURL, contentType string, body io.Reader, timeout time.Duration) (statusCode int, finalURL *url.URL, respBody []byte, err error) {
 	s.mu.RLock()
 	if s.data == nil {
 		s.mu.RUnlock()
@@ -422,8 +526,8 @@ func (s *Store) DoRequest(ctx context.Context, method, pathOrURL, contentType st
 		if len(via) >= 10 {
 			return errors.New("too many redirects")
 		}
-		if len(via) > 0 && via[len(via)-1].Response != nil {
-			rotated = append(rotated, via[len(via)-1].Response.Cookies()...)
+		if req.Response != nil {
+			rotated = append(rotated, req.Response.Cookies()...)
 		}
 		if !strings.EqualFold(req.URL.Host, originURL.Host) {
 			return http.ErrUseLastResponse
@@ -458,7 +562,6 @@ func (s *Store) DoRequest(ctx context.Context, method, pathOrURL, contentType st
 	}
 
 	if LooksLikeLoginPage(resp.Request.URL, raw) {
-		s.Expire()
 		return resp.StatusCode, resp.Request.URL, raw, ErrSessionExpired
 	}
 

@@ -13,6 +13,11 @@ export class Status {
     "userId": number;
     "username": string;
     "loginActive": boolean;
+    "webLoginActive": boolean;
+    "autoRenewEnabled": boolean;
+    "autoRenewing": boolean;
+    "savedUsername"?: string;
+    "needsReauth"?: boolean;
 
     /** Creates a new Status instance. */
     constructor($$source: Partial<Status> = {}) {
@@ -27,6 +32,15 @@ export class Status {
         }
         if (!("loginActive" in $$source)) {
             this["loginActive"] = false;
+        }
+        if (!("webLoginActive" in $$source)) {
+            this["webLoginActive"] = false;
+        }
+        if (!("autoRenewEnabled" in $$source)) {
+            this["autoRenewEnabled"] = false;
+        }
+        if (!("autoRenewing" in $$source)) {
+            this["autoRenewing"] = false;
         }
 
         Object.assign(this, $$source);

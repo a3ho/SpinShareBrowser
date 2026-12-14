@@ -14,6 +14,7 @@ export function SettingsDialog() {
   const t = useT();
   const open = useAppStore((s) => s.settingsOpen);
   const setOpen = useAppStore((s) => s.setSettingsOpen);
+  const openAuthModal = useAppStore((s) => s.openAuthModal);
   const config = useAppStore((s) => s.config);
   const locale = useAppStore((s) => s.locale);
   const version = useAppStore((s) => s.version);
@@ -31,7 +32,6 @@ export function SettingsDialog() {
 
   const session = useSessionStore((s) => s.status);
   const avatarUrl = useSessionStore((s) => s.avatarUrl);
-  const startLogin = useSessionStore((s) => s.startLogin);
   const logout = useSessionStore((s) => s.logout);
 
   const [dirError, setDirError] = useState('');
@@ -73,13 +73,9 @@ export function SettingsDialog() {
     }
   };
 
-  const handleLogin = async () => {
+  const handleLogin = () => {
     setAccountError('');
-    try {
-      await startLogin();
-    } catch (err) {
-      setAccountError(err instanceof Error ? err.message : String(err));
-    }
+    openAuthModal();
   };
 
   const handleLogout = async () => {
@@ -219,9 +215,13 @@ export function SettingsDialog() {
                         ? t('account.signedInAs', { username: session.username })
                         : t('account.notSignedIn')}
                     </div>
-                    {!session.connected && (
-                      <div className={styles.accountHint}>{t('account.signInHint')}</div>
-                    )}
+                    <div className={styles.accountHint}>
+                      {session.connected
+                        ? session.autoRenewEnabled
+                          ? t('account.autoRenewOn')
+                          : t('account.sessionOnly')
+                        : t('account.signInHint')}
+                    </div>
                   </div>
                 </div>
                 {session.connected ? (
@@ -237,12 +237,9 @@ export function SettingsDialog() {
                   <button
                     type="button"
                     className={styles.btnPrimary}
-                    disabled={session.loginActive}
-                    onClick={() => void handleLogin()}
+                    onClick={handleLogin}
                   >
-                    <span>
-                      {session.loginActive ? t('account.signingIn') : t('account.signIn')}
-                    </span>
+                    <span>{t('account.signIn')}</span>
                   </button>
                 )}
               </div>

@@ -45,7 +45,17 @@ describe('i18n bilingual parity', () => {
     ).toBe(zhCN['reviews.errPostFailed']);
 
     useSessionStore.setState({
-      status: { connected: true, userId: 7, username: 'Alice', loginActive: false },
+      status: {
+        connected: true,
+        userId: 7,
+        username: 'Alice',
+        loginActive: false,
+        webLoginActive: false,
+        autoRenewEnabled: false,
+        autoRenewing: false,
+        savedUsername: '',
+        needsReauth: false,
+      },
     });
     useCatalogStore.setState({ toast: null });
 

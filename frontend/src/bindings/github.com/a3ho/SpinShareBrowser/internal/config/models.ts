@@ -21,6 +21,7 @@ export class Config {
     "playerVolume": number;
     "windowSize": WindowSize | null;
     "autoUpdateCharts": boolean;
+    "loginPromptDismissed": boolean;
 
     /** Creates a new Config instance. */
     constructor($$source: Partial<Config> = {}) {
@@ -56,6 +57,9 @@ export class Config {
         }
         if (!("autoUpdateCharts" in $$source)) {
             this["autoUpdateCharts"] = false;
+        }
+        if (!("loginPromptDismissed" in $$source)) {
+            this["loginPromptDismissed"] = false;
         }
 
         Object.assign(this, $$source);

@@ -50,6 +50,7 @@ function startStaticServer(rootDir) {
       const ext = path.extname(filePath).toLowerCase();
       res.writeHead(200, {
         'Content-Type': MIME[ext] || 'application/octet-stream',
+        'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
         'Content-Security-Policy':
           "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://spinshare.b-cdn.net https://spinsha.re https://i.ytimg.com data:; media-src 'self' https://spinshare.b-cdn.net; connect-src 'self' https://spinsha.re https://spinshare.b-cdn.net; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       });
@@ -63,7 +64,7 @@ function startStaticServer(rootDir) {
   });
 }
 
-function buildMockInitScript(initialLang, connected) {
+function buildMockInitScript(initialLang, connected, loginPromptDismissed = true) {
   return `
   (() => {
     const listeners = new Map();
@@ -93,6 +94,7 @@ function buildMockInitScript(initialLang, connected) {
       playerShortcutHintShown: true,
       autoUpdateCharts: true,
       trayNoticeShown: false,
+      loginPromptDismissed: ${Boolean(loginPromptDismissed)},
       revision: 'e2e-rev-1',
     };
 
@@ -222,9 +224,9 @@ function buildMockInitScript(initialLang, connected) {
       },
     };
 
-    const sessionState = ${connected}
-      ? { connected: true, userId: 42, username: 'NovaChart', loginActive: false }
-      : { connected: false, userId: 0, username: '', loginActive: false };
+    let sessionState = ${connected}
+      ? { connected: true, userId: 42, username: 'NovaChart', loginActive: false, webLoginActive: false, autoRenewEnabled: true, autoRenewing: false, savedUsername: 'NovaChart', needsReauth: false }
+      : { connected: false, userId: 0, username: '', loginActive: false, webLoginActive: false, autoRenewEnabled: false, autoRenewing: false, savedUsername: '', needsReauth: false };
 
     const activeJobs = [];
 
@@ -253,6 +255,7 @@ function buildMockInitScript(initialLang, connected) {
       setPlayerVolume: async (v) => { cfg = { ...cfg, playerVolume: v }; return { ...cfg }; },
       setPlayerShortcutHintShown: async () => { cfg = { ...cfg, playerShortcutHintShown: true }; return { ...cfg }; },
       setAutoUpdateCharts: async (e) => { cfg = { ...cfg, autoUpdateCharts: e }; return { ...cfg }; },
+      dismissLoginPrompt: async (d) => { cfg = { ...cfg, loginPromptDismissed: d }; return { ...cfg }; },
       chooseInstallDirectory: async () => ({ cancelled: true, config: { ...cfg }, targetDir: '' }),
       restoreDefaultDirectory: async () => ({ ...cfg }),
       confirmInstallDirectory: async () => { cfg = { ...cfg, installDirectoryConfirmed: true }; return { ...cfg }; },
@@ -303,6 +306,28 @@ function buildMockInitScript(initialLang, connected) {
       runAutoUpdate: async () => ({ checked: 2, queued: 0, skippedModified: 1 }),
       resolvePreviewAudio: async () => ({ url: '/media/preview/' + 'a'.repeat(48) }),
       getSessionStatus: async () => ({ ...sessionState }),
+      loginWithPassword: async (u, p, keep) => {
+        if (p === 'wrong') throw new Error('invalid_credentials');
+        sessionState = {
+          connected: true,
+          userId: 42,
+          username: u,
+          loginActive: false,
+          webLoginActive: false,
+          autoRenewEnabled: keep,
+          autoRenewing: false,
+          savedUsername: keep ? u : '',
+          needsReauth: false,
+        };
+        cfg = { ...cfg, loginPromptDismissed: true };
+        emit('session:updated', { ...sessionState });
+        return { ...sessionState };
+      },
+      cancelLogin: async () => {
+        sessionState = { ...sessionState, loginActive: false, webLoginActive: false };
+        emit('session:updated', { ...sessionState });
+      },
+      focusWebLogin: async () => {},
       startLogin: async () => {},
       logout: async () => {},
       getUser: async (uid) => JSON.stringify({
@@ -585,6 +610,69 @@ async function run() {
           fullPage: false,
         });
       }
+      await ctx.close();
+    }
+
+    // 3. First-launch focused onboarding sign-in -> inline error -> skip -> topbar modal -> native sign-in
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+      await ctx.addInitScript(buildMockInitScript('zh-CN', false, false));
+      const page = await ctx.newPage();
+      page.on('pageerror', (e) => errors.push(`[onboarding] pageerror: ${e.message}`));
+      page.on('console', (msg) => {
+        if (msg.type() === 'error') errors.push(`[onboarding] console.error: ${msg.text()}`);
+      });
+      await page.route('https://**/*', (route) => {
+        const reqUrl = route.request().url();
+        const match = reqUrl.match(/\/uploads\/thumbnail\/(spinshare_[a-f0-9]+)\.jpg$/i);
+        if (match) {
+          const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240"><rect width="240" height="240" fill="#2d2238"/></svg>';
+          return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: svg });
+        }
+        return route.abort();
+      });
+      await page.goto(url, { waitUntil: 'networkidle' });
+      await page.getByTestId('auth-onboarding').waitFor({ state: 'visible', timeout: 10000 });
+      await assertLayoutAndA11y(page, 'zh-CN@auth-onboarding-1280');
+      if (screenshotDir) {
+        await page.screenshot({
+          path: path.join(screenshotDir, 'auth-onboarding-zh-CN.png'),
+          fullPage: false,
+        });
+      }
+      await page.setViewportSize({ width: 680, height: 760 });
+      await page.waitForTimeout(100);
+      await assertLayoutAndA11y(page, 'zh-CN@auth-onboarding-680');
+      await page.setViewportSize({ width: 1280, height: 800 });
+
+      // Test wrong password inline feedback
+      await page.fill('#auth-username', 'NovaChart');
+      await page.fill('#auth-password', 'wrong');
+      await page.getByTestId('auth-submit-btn').click();
+      await page.waitForSelector('text=用户名或密码不正确', { timeout: 5000 });
+
+      // Skip onboarding ("暂不登录") -> enters chart browser cleanly
+      await page.getByTestId('auth-skip-btn').click();
+      await page.getByTestId('auth-onboarding').waitFor({ state: 'hidden', timeout: 5000 });
+      await page.getByTestId('topbar-sign-in').click();
+      await page.getByTestId('auth-modal').waitFor({ state: 'visible', timeout: 5000 });
+      await page.waitForFunction(() => {
+        const img = document.querySelector('[data-testid="auth-modal"] img');
+        return Boolean(img && img.complete && img.naturalWidth > 0);
+      }, { timeout: 5000 });
+      await assertLayoutAndA11y(page, 'zh-CN@auth-modal');
+      if (screenshotDir) {
+        await page.screenshot({
+          path: path.join(screenshotDir, 'auth-modal-zh-CN.png'),
+          fullPage: false,
+        });
+      }
+
+      // Sign in natively from centered modal -> account chip appears immediately
+      await page.fill('#auth-username', 'NovaChart');
+      await page.fill('#auth-password', 'valid-pass');
+      await page.getByTestId('auth-submit-btn').click();
+      await page.getByTestId('account-chip').waitFor({ state: 'visible', timeout: 5000 });
       await ctx.close();
     }
 

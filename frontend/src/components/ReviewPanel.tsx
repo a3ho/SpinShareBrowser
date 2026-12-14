@@ -17,6 +17,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
   const t = useT();
   const locale = useAppStore((s) => s.locale);
   const openProfile = useAppStore((s) => s.openProfile);
+  const openAuthModal = useAppStore((s) => s.openAuthModal);
 
   const session = useSessionStore((s) => s.status);
   const entry = useSessionStore((s) => s.reviewsBySong[chart.id]);
@@ -29,7 +30,6 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
   const setOpenReviewSongId = useSessionStore((s) => s.setOpenReviewSongId);
   const postReview = useSessionStore((s) => s.postReview);
   const deleteReview = useSessionStore((s) => s.deleteReview);
-  const startLogin = useSessionStore((s) => s.startLogin);
 
   const [recommended, setRecommended] = useState(true);
   const [comment, setComment] = useState('');
@@ -210,10 +210,12 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
             <button
               type="button"
               className="btn-secondary"
-              disabled={session.loginActive}
-              onClick={() => void startLogin()}
+              onClick={() => {
+                setOpenReviewSongId(null);
+                openAuthModal();
+              }}
             >
-              {session.loginActive ? t('account.signingIn') : t('account.signIn')}
+              {t('account.signIn')}
             </button>
           </div>
         )

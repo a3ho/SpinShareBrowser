@@ -67,7 +67,17 @@ export function handleUpstreamError(
     const msg = translate(locale, 'account.sessionExpired');
     const sess = useSessionStore.getState();
     if (sess.status.connected) {
-      sess.setSessionStatus({ connected: false, userId: 0, username: '', loginActive: false });
+      sess.setSessionStatus({
+        connected: false,
+        userId: 0,
+        username: '',
+        loginActive: false,
+        webLoginActive: false,
+        autoRenewEnabled: sess.status.autoRenewEnabled,
+        autoRenewing: false,
+        savedUsername: sess.status.savedUsername,
+        needsReauth: sess.status.needsReauth,
+      });
     }
     useCatalogStore.getState().showToast('error', msg);
     return msg;

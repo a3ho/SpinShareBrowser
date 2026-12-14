@@ -62,6 +62,9 @@ interface SessionStoreState {
 
   // Actions
   setSessionStatus: (st: SessionStatus) => void;
+  loginWithPassword: (username: string, password: string, keepSignedIn: boolean) => Promise<SessionStatus>;
+  cancelLogin: () => Promise<void>;
+  focusWebLogin: () => Promise<void>;
   startLogin: () => Promise<void>;
   logout: () => Promise<void>;
   refreshMyPlaylists: () => Promise<void>;
@@ -155,7 +158,17 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
   const initUntil = readStoredCooldown();
 
   return {
-    status: { connected: false, userId: 0, username: '', loginActive: false },
+    status: {
+      connected: false,
+      userId: 0,
+      username: '',
+      loginActive: false,
+      webLoginActive: false,
+      autoRenewEnabled: false,
+      autoRenewing: false,
+      savedUsername: '',
+      needsReauth: false,
+    },
     avatarUrl: null,
 
     myPlaylists: [],
@@ -199,13 +212,37 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       }
     },
 
+    loginWithPassword: async (username, password, keepSignedIn) => {
+      const st = await getBridge().loginWithPassword(username, password, keepSignedIn);
+      get().setSessionStatus(st);
+      return st;
+    },
+
+    cancelLogin: async () => {
+      await getBridge().cancelLogin();
+    },
+
+    focusWebLogin: async () => {
+      await getBridge().focusWebLogin();
+    },
+
     startLogin: async () => {
       await getBridge().startLogin();
     },
 
     logout: async () => {
       await getBridge().logout();
-      get().setSessionStatus({ connected: false, userId: 0, username: '', loginActive: false });
+      get().setSessionStatus({
+        connected: false,
+        userId: 0,
+        username: '',
+        loginActive: false,
+        webLoginActive: false,
+        autoRenewEnabled: false,
+        autoRenewing: false,
+        savedUsername: '',
+        needsReauth: false,
+      });
     },
 
     refreshMyPlaylists: async () => {

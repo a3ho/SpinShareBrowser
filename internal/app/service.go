@@ -7,6 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/a3ho/SpinShareBrowser/internal/autoupdate"
 	"github.com/a3ho/SpinShareBrowser/internal/catalog"
@@ -203,6 +207,10 @@ func (s *BackendService) SetAutoUpdateCharts(enabled bool) (config.Config, error
 	return updated, nil
 }
 
+func (s *BackendService) DismissLoginPrompt(dismissed bool) (config.Config, error) {
+	return s.cfg.SetLoginPromptDismissed(dismissed)
+}
+
 func (s *BackendService) ChooseInstallDirectory(expectedRevision string) (ChooseDirectoryResult, error) {
 	if s.installer.ActiveCount() > 0 {
 		return ChooseDirectoryResult{}, errors.New("installer_busy")
@@ -343,15 +351,62 @@ func (s *BackendService) ResolvePreviewAudio(ctx context.Context, fileReference,
 	return s.preview.Resolve(ctx, fileReference, updateHash)
 }
 
-// --- Session & Isolated Login Child Process ---
+// --- Session, Direct Native Auth & Fallback Isolated Login Child Process ---
 
 func (s *BackendService) GetSessionStatus() session.Status {
 	return s.session.Status()
 }
 
+func (s *BackendService) LoginWithPassword(ctx context.Context, username, password string, keepSignedIn bool) (session.Status, error) {
+	st, err := s.session.LoginWithCredentials(ctx, username, password, keepSignedIn)
+	if err == nil && st.Connected {
+		_, _ = s.cfg.SetLoginPromptDismissed(true)
+	}
+	return st, err
+}
+
+func (s *BackendService) CancelLogin() error {
+	s.session.CancelDirectLogin()
+
+	s.loginMu.Lock()
+	cmd := s.loginCmd
+	s.loginMu.Unlock()
+	if cmd != nil && cmd.Process != nil {
+		pid := uint32(cmd.Process.Pid)
+		// Send graceful WM_CLOSE first so the child cleans up cookies and temp profile cleanly.
+		sendCloseToPID(pid)
+		go func(c *exec.Cmd) {
+			time.Sleep(1200 * time.Millisecond)
+			s.loginMu.Lock()
+			stillSame := s.loginCmd == c
+			s.loginMu.Unlock()
+			if stillSame && c.Process != nil {
+				_ = c.Process.Kill()
+			}
+		}(cmd)
+	}
+	return nil
+}
+
+func (s *BackendService) FocusWebLogin() error {
+	s.loginMu.Lock()
+	cmd := s.loginCmd
+	s.loginMu.Unlock()
+	if cmd != nil && cmd.Process != nil {
+		focusProcessWindow(uint32(cmd.Process.Pid))
+	}
+	return nil
+}
+
 func (s *BackendService) StartLogin() error {
 	s.loginMu.Lock()
-	if s.loginCmd != nil || s.session.Status().LoginActive {
+	if s.loginCmd != nil {
+		pid := uint32(s.loginCmd.Process.Pid)
+		s.loginMu.Unlock()
+		focusProcessWindow(pid)
+		return nil
+	}
+	if s.session.Status().LoginActive {
 		s.loginMu.Unlock()
 		return nil
 	}
@@ -360,13 +415,14 @@ func (s *BackendService) StartLogin() error {
 		s.loginMu.Unlock()
 		return err
 	}
-	cmd := exec.Command(exe, "--login-helper", "--state-dir", s.cfg.StateDir())
+	lang := s.cfg.Snapshot().Language
+	cmd := exec.Command(exe, "--login-helper", "--state-dir", s.cfg.StateDir(), "--language", lang)
 	if err := cmd.Start(); err != nil {
 		s.loginMu.Unlock()
 		return err
 	}
 	s.loginCmd = cmd
-	s.session.SetLoginActive(true)
+	s.session.SetWebLoginActive(true)
 	s.loginMu.Unlock()
 
 	go func() {
@@ -376,19 +432,69 @@ func (s *BackendService) StartLogin() error {
 			s.loginCmd = nil
 		}
 		s.loginMu.Unlock()
-		s.session.SetLoginActive(false)
+		s.session.SetWebLoginActive(false)
 		if err == nil {
 			_ = s.session.Load()
+			s.session.ClearNeedsReauth()
+			if s.session.Status().Connected {
+				_, _ = s.cfg.SetLoginPromptDismissed(true)
+			}
 			s.emit("session:updated", s.session.Status())
 			return
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == loginhelper.ExitCaptured {
 			_ = s.session.Load()
+			s.session.ClearNeedsReauth()
+			if s.session.Status().Connected {
+				_, _ = s.cfg.SetLoginPromptDismissed(true)
+			}
 		}
 		s.emit("session:updated", s.session.Status())
 	}()
 	return nil
+}
+
+var (
+	svcUser32               = windows.NewLazySystemDLL("user32.dll")
+	svcEnumWindows          = svcUser32.NewProc("EnumWindows")
+	svcGetWindowThreadPID   = svcUser32.NewProc("GetWindowThreadProcessId")
+	svcIsWindowVisible      = svcUser32.NewProc("IsWindowVisible")
+	svcShowWindow           = svcUser32.NewProc("ShowWindow")
+	svcSetForegroundWindow  = svcUser32.NewProc("SetForegroundWindow")
+	svcPostMessageW         = svcUser32.NewProc("PostMessageW")
+)
+
+func findWindowForPID(targetPID uint32) uintptr {
+	var found uintptr
+	cb := windows.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
+		var pid uint32
+		_, _, _ = svcGetWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+		if pid == targetPID {
+			if vis, _, _ := svcIsWindowVisible.Call(hwnd); vis != 0 {
+				found = hwnd
+				return 0 // stop enumeration
+			}
+		}
+		return 1
+	})
+	_, _, _ = svcEnumWindows.Call(cb, 0)
+	return found
+}
+
+func focusProcessWindow(targetPID uint32) {
+	if hwnd := findWindowForPID(targetPID); hwnd != 0 {
+		const swRestore = 9
+		_, _, _ = svcShowWindow.Call(hwnd, swRestore)
+		_, _, _ = svcSetForegroundWindow.Call(hwnd)
+	}
+}
+
+func sendCloseToPID(targetPID uint32) {
+	if hwnd := findWindowForPID(targetPID); hwnd != 0 {
+		const wmClose = 0x0010
+		_, _, _ = svcPostMessageW.Call(hwnd, wmClose, 0, 0)
+	}
 }
 
 // killLoginHelper terminates any dangling isolated login child process when the main app exits.

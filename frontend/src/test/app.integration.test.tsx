@@ -18,6 +18,8 @@ function resetStores() {
     targetDir: '',
     defaultGameDir: '',
     settingsOpen: false,
+    authModalOpen: false,
+    onboardingAuthActive: false,
     playlistsOpen: false,
     uploadOpen: false,
     syncPlaylistId: null,
@@ -59,7 +61,17 @@ function resetStores() {
     confirmCallback: null,
   });
   useSessionStore.setState({
-    status: { connected: false, userId: 0, username: '', loginActive: false },
+    status: {
+      connected: false,
+      userId: 0,
+      username: '',
+      loginActive: false,
+      webLoginActive: false,
+      autoRenewEnabled: false,
+      autoRenewing: false,
+      savedUsername: '',
+      needsReauth: false,
+    },
     myPlaylists: [],
     notifications: [],
     unreadCount: 0,
@@ -79,6 +91,7 @@ function createMockBridge(overrides: Partial<BridgeAPI> = {}): BridgeAPI {
     playerShortcutHintShown: true,
     autoUpdateCharts: false,
     trayNoticeShown: false,
+    loginPromptDismissed: true,
     revision: 'rev-1',
   };
 
@@ -133,7 +146,17 @@ function createMockBridge(overrides: Partial<BridgeAPI> = {}): BridgeAPI {
         automaticRetryAfterSeconds: 0,
         progress: { inProgress: false, channel: '', phase: 'idle', bytesReceived: 0, contentLength: -1 },
       } as never,
-      session: { connected: false, userId: 0, username: '', loginActive: false } as never,
+      session: {
+        connected: false,
+        userId: 0,
+        username: '',
+        loginActive: false,
+        webLoginActive: false,
+        autoRenewEnabled: false,
+        autoRenewing: false,
+        savedUsername: '',
+        needsReauth: false,
+      } as never,
       activity: { activeJobs: 0, exiting: false, jobs: [] } as never,
       window: { customChrome: true, visible: true, maximized: false, minimized: false } as never,
       pendingDialog: null,
@@ -153,6 +176,10 @@ function createMockBridge(overrides: Partial<BridgeAPI> = {}): BridgeAPI {
     setPlayerShortcutHintShown: vi.fn(async () => ({ ...cfg } as never)),
     setAutoUpdateCharts: vi.fn(async (e: boolean) => {
       cfg = { ...cfg, autoUpdateCharts: e };
+      return { ...cfg } as never;
+    }),
+    dismissLoginPrompt: vi.fn(async (d: boolean) => {
+      cfg = { ...cfg, loginPromptDismissed: d };
       return { ...cfg } as never;
     }),
     chooseInstallDirectory: vi.fn(async () => ({ cancelled: true, config: { ...cfg } as never, targetDir: '' })),
@@ -200,7 +227,30 @@ function createMockBridge(overrides: Partial<BridgeAPI> = {}): BridgeAPI {
     deleteChart: vi.fn(async () => ({ settingsRevision: 'rev-1', songId: 202, deleted: true, filesDeleted: 2 } as never)),
     runAutoUpdate: vi.fn(async () => ({ checked: 0, queued: 0, skippedModified: 0 } as never)),
     resolvePreviewAudio: vi.fn(async () => ({ url: '/media/preview/' + 'a'.repeat(48) } as never)),
-    getSessionStatus: vi.fn(async () => ({ connected: false, userId: 0, username: '', loginActive: false } as never)),
+    getSessionStatus: vi.fn(async () => ({
+      connected: false,
+      userId: 0,
+      username: '',
+      loginActive: false,
+      webLoginActive: false,
+      autoRenewEnabled: false,
+      autoRenewing: false,
+      savedUsername: '',
+      needsReauth: false,
+    } as never)),
+    loginWithPassword: vi.fn(async (username: string, _p: string, keep: boolean) => ({
+      connected: true,
+      userId: 42,
+      username,
+      loginActive: false,
+      webLoginActive: false,
+      autoRenewEnabled: keep,
+      autoRenewing: false,
+      savedUsername: keep ? username : '',
+      needsReauth: false,
+    } as never)),
+    cancelLogin: vi.fn(async () => {}),
+    focusWebLogin: vi.fn(async () => {}),
     startLogin: vi.fn(async () => {}),
     logout: vi.fn(async () => {}),
     getUser: vi.fn(async () => '{}'),
@@ -388,5 +438,60 @@ describe('App integration & UI invariants', () => {
     const errBtn = screen.getByTestId('review-toggle-201');
     await user.click(errBtn);
     expect(await screen.findByText('Recovered review!')).toBeInTheDocument();
+  });
+
+  it('shows focused onboarding sign-in on first launch, handles errors, and supports Not now or direct sign-in', async () => {
+    resetStores();
+    const base = createMockBridge();
+    const bootVal = await base.getBootstrap();
+    let attempt = 0;
+    const mock = createMockBridge({
+      getBootstrap: vi.fn(async () => ({
+        ...bootVal,
+        config: { ...bootVal.config, loginPromptDismissed: false } as never,
+      })),
+      loginWithPassword: vi.fn(async (u: string, _p: string, keep: boolean) => {
+        attempt++;
+        if (attempt === 1) {
+          throw new Error('invalid_credentials');
+        }
+        return {
+          connected: true,
+          userId: 42,
+          username: u,
+          loginActive: false,
+          webLoginActive: false,
+          autoRenewEnabled: keep,
+          autoRenewing: false,
+          savedUsername: keep ? u : '',
+          needsReauth: false,
+        } as never;
+      }),
+    });
+    setBridgeOverride(mock);
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    // Focused onboarding screen appears automatically when not dismissed & signed out.
+    expect(await screen.findByTestId('auth-onboarding')).toBeInTheDocument();
+    expect(screen.getByTestId('auth-skip-btn')).toHaveTextContent('Not now');
+
+    // Wrong password displays localized inline error cleanly.
+    await user.type(screen.getByLabelText('Username'), 'NovaChart');
+    await user.type(screen.getByLabelText('Password'), 'bad-pass');
+    await user.click(screen.getByTestId('auth-submit-btn'));
+    expect(await screen.findByText('Incorrect username or password')).toBeInTheDocument();
+
+    // Correct password signs in, dismisses onboarding, and reveals main chart list!
+    await user.clear(screen.getByLabelText('Password'));
+    await user.type(screen.getByLabelText('Password'), 'good-pass');
+    await user.click(screen.getByTestId('auth-submit-btn'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('auth-onboarding')).not.toBeInTheDocument();
+      expect(screen.getByTestId('account-chip')).toHaveTextContent('NovaChart');
+    });
+    expect(mock.loginWithPassword).toHaveBeenLastCalledWith('NovaChart', 'good-pass', true);
   });
 });

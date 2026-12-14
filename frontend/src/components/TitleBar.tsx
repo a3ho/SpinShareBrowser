@@ -24,6 +24,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({ modalOpen }) => {
   const windowState = useAppStore((s) => s.windowState);
   const windowAction = useAppStore((s) => s.windowAction);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
+  const openAuthModal = useAppStore((s) => s.openAuthModal);
+  const onboardingAuthActive = useAppStore((s) => s.onboardingAuthActive);
   const setPlaylistsOpen = useAppStore((s) => s.setPlaylistsOpen);
   const setUploadOpen = useAppStore((s) => s.setUploadOpen);
   const openProfile = useAppStore((s) => s.openProfile);
@@ -31,7 +33,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({ modalOpen }) => {
 
   const session = useSessionStore((s) => s.status);
   const avatarUrl = useSessionStore((s) => s.avatarUrl);
-  const startLogin = useSessionStore((s) => s.startLogin);
   const logout = useSessionStore((s) => s.logout);
 
   const [showBackToTop, setShowBackToTop] = useState(false);
@@ -174,18 +175,21 @@ export const TitleBar: React.FC<TitleBarProps> = ({ modalOpen }) => {
             </Popover.Root>
           )}
 
-          {!session.connected && (
+          {!session.connected && !onboardingAuthActive && (
             <button
               type="button"
               className={styles.signInBtn}
-              aria-label={session.loginActive ? t('account.signingIn') : t('account.signIn')}
-              disabled={session.loginActive}
+              aria-label={
+                session.loginActive || session.autoRenewing
+                  ? t('account.signingIn')
+                  : t('account.signIn')
+              }
               data-testid="topbar-sign-in"
-              onClick={() => void startLogin()}
+              onClick={openAuthModal}
             >
               <IconUser size={15} />
               <span className={styles.signInLabel}>
-                {session.loginActive ? t('account.signingIn') : t('nav.signIn')}
+                {session.loginActive || session.autoRenewing ? t('auth.submitting') : t('nav.signIn')}
               </span>
             </button>
           )}

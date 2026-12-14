@@ -67,10 +67,23 @@ var (
 	procDispatchMessageW = user32.NewProc("DispatchMessageW")
 	procSetTimer         = user32.NewProc("SetTimer")
 	procKillTimer        = user32.NewProc("KillTimer")
-	procCreateSolidBrush = gdi32.NewProc("CreateSolidBrush")
-	procDwmSetWinAttr    = dwmapi.NewProc("DwmSetWindowAttribute")
-	procCoTaskMemFree    = ole32.NewProc("CoTaskMemFree")
+	procCreateSolidBrush         = gdi32.NewProc("CreateSolidBrush")
+	procDwmSetWinAttr            = dwmapi.NewProc("DwmSetWindowAttribute")
+	procCoTaskMemFree            = ole32.NewProc("CoTaskMemFree")
+	procSetProcessDpiAwareness   = user32.NewProc("SetProcessDpiAwarenessContext")
+	procGetDpiForSystem          = user32.NewProc("GetDpiForSystem")
+	procSystemParametersInfoW    = user32.NewProc("SystemParametersInfoW")
+	procLoadIconW                = user32.NewProc("LoadIconW")
+	procSetForegroundWindow      = user32.NewProc("SetForegroundWindow")
 )
+
+const (
+	spiGetWorkArea = 0x0030
+)
+
+type winRect struct {
+	Left, Top, Right, Bottom int32
+}
 
 // IsAllowedLoginURL enforces the strict navigation allowlist for the isolated login helper:
 // strictly https:// on spinsha.re (and standard OAuth/2FA/turnstile hosts if SpinShare redirects).
@@ -421,12 +434,20 @@ type minMaxInfo struct {
 	MaxTrackSize winPoint
 }
 
-// Run launches the isolated --login-helper process window, navigates strictly to
-// https://spinsha.re/login in a one-shot temporary WebView2 UserDataFolder,
-// captures authenticated spinsha.re cookies directly into DPAPI session.dat,
-// wipes WebView2 cookies and the temporary profile directory, and returns an exit code.
-func Run(stateDir string) int {
+// Run launches the isolated --login-helper process window (fallback web sign-in),
+// properly Per-Monitor DPI-aware, centered on screen with the app icon, navigates strictly
+// to https://spinsha.re/login in a one-shot temporary WebView2 UserDataFolder, captures
+// authenticated spinsha.re cookies directly into DPAPI session.dat, wipes WebView2 cookies
+// and the temporary profile directory, and returns an exit code.
+func Run(stateDir, language string) int {
 	runtime.LockOSThread()
+
+	// Enable Per-Monitor DPI Awareness v2 (-4 = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+	// so the window is never blurry or cramped on 125%/150%/200% Windows displays.
+	if procSetProcessDpiAwareness.Find() == nil {
+		const dpiAwarePerMonitorV2 = ^uintptr(3) // -4
+		_, _, _ = procSetProcessDpiAwareness.Call(dpiAwarePerMonitorV2)
+	}
 
 	cleanState, err := fsguard.ValidateDirectorySyntax(stateDir)
 	if err != nil {
@@ -458,9 +479,46 @@ func Run(stateDir string) int {
 	var hInstance windows.Handle
 	_ = windows.GetModuleHandleEx(0, nil, &hInstance)
 	className, _ := windows.UTF16PtrFromString("SpinShareLoginHelperWindow")
-	titlePtr, _ := windows.UTF16PtrFromString("Sign in to SpinShare")
+	winTitle := "Sign in to SpinShare"
+	if language == "zh-CN" {
+		winTitle = "登录 SpinShare"
+	}
+	titlePtr, _ := windows.UTF16PtrFromString(winTitle)
 
-	bgBrush, _, _ := procCreateSolidBrush.Call(0x00231F1F) // #1f1f23 in BGR
+	bgBrush, _, _ := procCreateSolidBrush.Call(0x00141110) // #101114 in BGR
+
+	// Compute DPI-scaled, centered geometry (960x700 logical px, clamped to 86% of work area).
+	dpi := int32(96)
+	if procGetDpiForSystem.Find() == nil {
+		if r, _, _ := procGetDpiForSystem.Call(); r >= 96 && r <= 480 {
+			dpi = int32(r)
+		}
+	}
+	scale := func(logical int32) int32 { return (logical * dpi) / 96 }
+	winW := scale(960)
+	winH := scale(700)
+	minW := scale(520)
+	minH := scale(580)
+	posX := uintptr(cwUseDefault)
+	posY := uintptr(cwUseDefault)
+	var work winRect
+	if r, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&work)), 0); r != 0 {
+		workW := work.Right - work.Left
+		workH := work.Bottom - work.Top
+		if maxW := (workW * 86) / 100; winW > maxW && maxW > 400 {
+			winW = maxW
+		}
+		if maxH := (workH * 86) / 100; winH > maxH && maxH > 400 {
+			winH = maxH
+		}
+		posX = uintptr(work.Left + (workW-winW)/2)
+		posY = uintptr(work.Top + (workH-winH)/2)
+	}
+
+	var appIcon windows.Handle
+	if r, _, _ := procLoadIconW.Call(uintptr(hInstance), 1); r != 0 { // MAKEINTRESOURCE(1) embedded by winres
+		appIcon = windows.Handle(r)
+	}
 
 	var (
 		chromium   *edge.Chromium
@@ -522,8 +580,8 @@ func Run(stateDir string) int {
 		case wmGetMinMax:
 			if lParam != nil {
 				mmi := (*minMaxInfo)(lParam)
-				mmi.MinTrackSize.X = 420
-				mmi.MinTrackSize.Y = 560
+				mmi.MinTrackSize.X = minW
+				mmi.MinTrackSize.Y = minH
 			}
 			return 0
 		case wmTimer:
@@ -551,6 +609,8 @@ func Run(stateDir string) int {
 		Size:       uint32(unsafe.Sizeof(wndClassExW{})),
 		WndProc:    wndProc,
 		Instance:   hInstance,
+		Icon:       appIcon,
+		IconSm:     appIcon,
 		Background: windows.Handle(bgBrush),
 		ClassName:  className,
 	}
@@ -561,10 +621,10 @@ func Run(stateDir string) int {
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(titlePtr)),
 		wsOverlappedWindow,
-		cwUseDefault,
-		cwUseDefault,
-		520,
-		760,
+		uintptr(posX),
+		uintptr(posY),
+		uintptr(winW),
+		uintptr(winH),
 		0,
 		0,
 		uintptr(hInstance),
@@ -579,6 +639,7 @@ func Run(stateDir string) int {
 	procDwmSetWinAttr.Call(hwnd, dwmwaUseDarkMode, uintptr(unsafe.Pointer(&dark)), unsafe.Sizeof(dark))
 	procShowWindow.Call(hwnd, swShow)
 	procUpdateWindow.Call(hwnd)
+	procSetForegroundWindow.Call(hwnd)
 
 	chromium = edge.NewChromium()
 	chromium.DataPath = ephemeralProfile

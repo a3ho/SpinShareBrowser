@@ -56,7 +56,7 @@ func main() {
 	}
 
 	if isLoginHelper {
-		os.Exit(loginhelper.Run(stateDir))
+		os.Exit(loginhelper.Run(stateDir, language))
 	}
 
 	subFS, err := fs.Sub(embeddedFrontend, "frontend/dist")

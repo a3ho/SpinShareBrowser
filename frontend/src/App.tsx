@@ -26,6 +26,7 @@ import { ChartOverlay } from './components/ChartOverlay';
 import { MyPlaylistsDialog, PlaylistSyncDialog } from './components/PlaylistPopover';
 import { UploadDialog } from './components/UploadDialog';
 import { SettingsDialog } from './components/SettingsDialog';
+import { AuthModal } from './components/AuthModal';
 import { StartupSyncModal, SyncToastBanner } from './components/StartupSyncModal';
 import { DirectoryConfirmDialog, HostConfirmDialog, QueueDock } from './components/QueueDock';
 import { Footer } from './components/Footer';
@@ -48,6 +49,8 @@ export function App() {
   const t = useT();
   const locale = useAppStore((s) => s.locale);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
+  const authModalOpen = useAppStore((s) => s.authModalOpen);
+  const onboardingAuthActive = useAppStore((s) => s.onboardingAuthActive);
   const playlistsOpen = useAppStore((s) => s.playlistsOpen);
   const uploadOpen = useAppStore((s) => s.uploadOpen);
   const syncPlaylistId = useAppStore((s) => s.syncPlaylistId);
@@ -73,6 +76,8 @@ export function App() {
 
   const modalOpen =
     settingsOpen ||
+    authModalOpen ||
+    onboardingAuthActive ||
     playlistsOpen ||
     uploadOpen ||
     syncPlaylistId !== null ||
@@ -142,7 +147,16 @@ export function App() {
       }),
       bridge.onEvent('session:updated', (data) => {
         if (data && typeof data === 'object') {
-          useSessionStore.getState().setSessionStatus(data as SessionStatus);
+          const prev = useSessionStore.getState().status;
+          const next = data as SessionStatus;
+          useSessionStore.getState().setSessionStatus(next);
+          if (next.connected) {
+            useAppStore.getState().closeAuthModal();
+            useAppStore.getState().setOnboardingAuthActive(false);
+          } else if (next.needsReauth && !prev.needsReauth) {
+            const loc = useAppStore.getState().locale;
+            useCatalogStore.getState().showToast('error', translate(loc, 'auth.reauthNotice'));
+          }
         }
       }),
       bridge.onEvent('window:state', (data) => {
@@ -180,6 +194,8 @@ export function App() {
           defaultGameDir: boot.defaultGameDir,
           window: boot.window,
           pendingDialog: boot.pendingDialog,
+          sessionConnected: boot.session.connected,
+          sessionAutoRenewing: boot.session.autoRenewing,
         });
         usePlayerStore.getState().initVolume(boot.config.playerVolume);
         useCatalogStore.getState().setStatus(boot.catalogStatus);
@@ -347,6 +363,7 @@ export function App() {
       <PlaylistSyncDialog />
       <UploadDialog />
       <SettingsDialog />
+      <AuthModal />
       <DirectoryConfirmDialog />
       <HostConfirmDialog />
       <StartupSyncModal />

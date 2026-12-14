@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -211,5 +212,135 @@ func TestAnonymousAsideTriggersAutoExpireWithoutPersistingAnonCookies(t *testing
 	}
 	if len(transitions) < 2 || transitions[len(transitions)-1] != false {
 		t.Fatalf("expected OnChange false notification, got %v", transitions)
+	}
+}
+
+func TestDirectLoginAutoRenewReplayAndPasswordChangeSafety(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "State")
+	tempDir := filepath.Join(stateDir, "Temp")
+	_ = os.MkdirAll(stateDir, 0o700)
+	if _, err := fsguard.EnsureOwnerMarker(tempDir, "temp"); err != nil {
+		t.Fatal(err)
+	}
+
+	validPassword := "secret-pass-1"
+	activeToken := "remember-v1"
+	captchaMode := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodGet:
+			if captchaMode {
+				_, _ = w.Write([]byte(`<html><div class="cf-turnstile"></div></html>`))
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "PHPSESSID", Value: "pre-login-sid", Domain: "spinsha.re", Path: "/"})
+			_, _ = w.Write([]byte(`<html><form action="/login_check" method="post">
+				<input type="text" name="_username" />
+				<input type="password" name="_password" />
+				<input type="hidden" name="_csrf_token" value="csrf-tok-99" />
+			</form></html>`))
+		case r.URL.Path == "/login_check" && r.Method == http.MethodPost:
+			_ = r.ParseForm()
+			if r.FormValue("_csrf_token") != "csrf-tok-99" || r.FormValue("_username") != "alice" || r.FormValue("_password") != validPassword {
+				http.Redirect(w, r, "/login", http.StatusFound)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{
+				Name:    "REMEMBERME",
+				Value:   activeToken,
+				Domain:  "spinsha.re",
+				Path:    "/",
+				Expires: time.Now().Add(7 * 24 * time.Hour),
+			})
+			http.SetCookie(w, &http.Cookie{Name: "PHPSESSID", Value: "auth-sid-" + activeToken, Domain: "spinsha.re", Path: "/"})
+			http.Redirect(w, r, "/", http.StatusFound)
+		case r.URL.Path == "/" && r.Method == http.MethodGet:
+			if c := r.Header.Get("Cookie"); c != "" && containsSubstr(c, "REMEMBERME="+activeToken) {
+				_, _ = w.Write([]byte(`<html><aside><nav class="items-right"><a href="/user/42">Alice</a></nav></aside></html>`))
+				return
+			}
+			_, _ = w.Write([]byte(`<html><aside><nav class="items-right"><a href="/login">Login</a></nav></aside></html>`))
+		case r.URL.Path == "/api/user/42":
+			_, _ = w.Write([]byte(`{"status":200,"data":{"id":42,"username":"AliceOfficial"}}`))
+		case r.URL.Path == "/protected" && r.Method == http.MethodPost:
+			if containsSubstr(r.Header.Get("Cookie"), "REMEMBERME="+activeToken) {
+				_, _ = w.Write([]byte(`<html><aside><nav><a href="/user/42">Alice</a></nav></aside>OK-POST</html>`))
+				return
+			}
+			_, _ = w.Write([]byte(`<html><aside><nav><a href="/login">Login</a></nav></aside></html>`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	store := NewStore(stateDir, tempDir, StoreOptions{Origin: srv.URL})
+
+	// 1. Wrong password returns ErrInvalidCredentials cleanly.
+	if _, err := store.LoginWithCredentials(context.Background(), "alice", "wrong", true); err != ErrInvalidCredentials {
+		t.Fatalf("expected ErrInvalidCredentials, got %v", err)
+	}
+
+	// 2. Correct password with keepSignedIn=true persists both session.dat and credentials.dat via DPAPI.
+	st, err := store.LoginWithCredentials(context.Background(), "alice", validPassword, true)
+	if err != nil || !st.Connected || st.UserID != 42 || st.Username != "AliceOfficial" || !st.AutoRenewEnabled {
+		t.Fatalf("LoginWithCredentials unexpected: st=%+v err=%v", st, err)
+	}
+	if err := ValidateCredentialsFile(filepath.Join(stateDir, CredentialsFileName)); err != nil {
+		t.Fatalf("ValidateCredentialsFile failed: %v", err)
+	}
+
+	// 3. Upstream rotates/revokes session token -> DoRequest transparently auto-renews AND replays POST!
+	activeToken = "remember-v2"
+	code, _, body, err := store.DoRequest(context.Background(), http.MethodPost, "/protected", "application/x-www-form-urlencoded", bytes.NewReader([]byte("k=v")), 5*time.Second)
+	if err != nil || code != 200 || !containsSubstr(string(body), "OK-POST") {
+		t.Fatalf("expected transparent auto-renew + POST replay to succeed, got code=%d err=%v body=%q", code, err, string(body))
+	}
+
+	// 4. User changes password on website -> auto-renew fails with ErrInvalidCredentials, wipes credentials.dat, sets NeedsReauth!
+	validPassword = "new-website-password"
+	activeToken = "remember-v3"
+	if _, _, _, err := store.DoRequest(context.Background(), http.MethodPost, "/protected", "", nil, 5*time.Second); err != ErrSessionExpired {
+		t.Fatalf("expected ErrSessionExpired after password change, got %v", err)
+	}
+	stAfter := store.Status()
+	if stAfter.Connected || stAfter.AutoRenewEnabled || !stAfter.NeedsReauth || stAfter.SavedUsername != "alice" {
+		t.Fatalf("expected NeedsReauth with wiped credentials, got %+v", stAfter)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, CredentialsFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected credentials.dat to be wiped on password mismatch, stat err=%v", err)
+	}
+
+	// 5. Captcha introduced on /login -> returns ErrWebLoginRequired for fallback web login.
+	captchaMode = true
+	if _, err := store.LoginWithCredentials(context.Background(), "alice", validPassword, false); err != ErrWebLoginRequired {
+		t.Fatalf("expected ErrWebLoginRequired when captcha appears, got %v", err)
+	}
+}
+
+func containsSubstr(s, sub string) bool {
+	return len(sub) == 0 || (len(s) >= len(sub) && bytes.Contains([]byte(s), []byte(sub)))
+}
+
+// TestLiveSpinShareLoginHandshake verifies against production https://spinsha.re/login
+// and POST /login_check that CSRF token extraction, redirect handling, and invalid-credential
+// classification match live SpinShare behavior. Gated behind SPINSHARE_LIVE_TEST=1.
+func TestLiveSpinShareLoginHandshake(t *testing.T) {
+	if os.Getenv("SPINSHARE_LIVE_TEST") != "1" {
+		t.Skip("set SPINSHARE_LIVE_TEST=1 to run live SpinShare login handshake test")
+	}
+	stateDir := filepath.Join(t.TempDir(), "State")
+	tempDir := filepath.Join(stateDir, "Temp")
+	_ = os.MkdirAll(stateDir, 0o700)
+	if _, err := fsguard.EnsureOwnerMarker(tempDir, "temp"); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(stateDir, tempDir, StoreOptions{})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := store.LoginWithCredentials(ctx, "spinsharebrowser_nonexistent_probe_user_99999", "invalid-probe-password-12345", false)
+	if err != ErrInvalidCredentials {
+		t.Fatalf("expected ErrInvalidCredentials from live SpinShare /login_check, got: %v", err)
 	}
 }
