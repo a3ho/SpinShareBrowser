@@ -225,9 +225,6 @@ class PlayerShortcutPersistenceTests(unittest.TestCase):
         self.assertIs(portable.ConfigStore(state).load()["playerShortcutHintShown"], True)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class UICatalogCompletenessTests(unittest.TestCase):
     """Every UI literal in the shipped sources must exist in both catalogs.
 
@@ -256,3 +253,7 @@ class UICatalogCompletenessTests(unittest.TestCase):
         missing_zh = sorted(key for key in used if key not in catalog["zh-CN"])
         self.assertEqual(missing_en, [], "keys missing from the en catalog")
         self.assertEqual(missing_zh, [], "keys missing from the zh-CN catalog")
+
+
+if __name__ == "__main__":
+    unittest.main()

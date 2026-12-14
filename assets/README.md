@@ -1,13 +1,11 @@
-# SpinShare Browser artwork
+# SpinShare Browser Artwork
 
 English | [简体中文](README.zh-CN.md)
 
-The app icon combines a magnifying glass with waveform bars, inspired by SpinShare's colors and artwork.
+The application icon is an original vector design created specifically for SpinShare Browser, licensed under the project's [MIT License](../LICENSE).
 
-- `spinshare-browser.png`: full-resolution artwork.
-- `spinshare-browser-favicon.png`: browser icon.
-- `spinshare-browser.ico`: Windows icon.
-
-Original SpinShare references: [Windows icon](https://github.com/SpinShare/media/blob/d9e8924f82f0b6f488f835fde9b72c43c682a78d/SocialMedia/AppIcon.ico) · [Source artwork](https://github.com/SpinShare/media/blob/d9e8924f82f0b6f488f835fde9b72c43c682a78d/SocialMedia/AppIcon.psd) · [Website icon](https://github.com/SpinShare/server/blob/fb4f4ca8f1c6f095b5ad96eea96145481c903d8f/public/assets/img/favicon.png).
-
-Reference artwork license: [GPLv3](../licenses/spinshare-icon-GPL-3.0.txt).
+- `spinshare-browser.svg`: original vector source artwork.
+- `spinshare-browser.png`: 1024×1024 raster artwork rendered from the SVG source.
+- `spinshare-browser-favicon.png`: 128×128 web/titlebar icon.
+- `spinshare-browser.ico`: multi-resolution Windows icon (16/20/24/32/40/48/64/96/128/256 px).
+- `windows-version.txt`: Windows executable version resource definition.

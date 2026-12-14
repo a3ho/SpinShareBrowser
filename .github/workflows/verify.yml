@@ -1,8 +1,18 @@
-name: Verify Windows build
+name: Verify build
 
 on:
   push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
   workflow_dispatch:
     inputs:
       installer_smoke:
@@ -14,11 +24,38 @@ on:
         type: string
         default: ''
 
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
-  verify:
+  fast-checks:
+    name: Fast offline checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify web bundle sync
+        run: python3 scripts/build_web.py --check
+      - name: Offline JavaScript regression checks
+        run: |
+          for f in tests/test_*.cjs; do
+            echo "Running $f"
+            node "$f"
+          done
+
+  verify-windows:
+    name: Windows build & regression
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -29,11 +66,15 @@ jobs:
         with:
           python-version: '3.12.10'
           architecture: x64
+          cache: 'pip'
+          cache-dependency-path: requirements-build.txt
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Install exact build dependencies
         run: python -m pip install -r requirements-build.txt
+      - name: Verify web bundle sync
+        run: python scripts/build_web.py --check
       - name: Check dependencies and source manifest
         run: python scripts/build.py --qa --preflight
       - name: Offline Python regression checks
@@ -45,8 +86,19 @@ jobs:
             node $_.FullName
             if ($LASTEXITCODE -ne 0) { throw "JavaScript test failed: $($_.Name)" }
           }
+      - name: Cache build tools & Playwright
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/tools
+            build/browser-tools
+          key: win-tools-inno7.1.0-pw1.62.1-${{ hashFiles('scripts/build.py') }}
       - name: Install browser verification tool
-        run: npm install --prefix build/browser-tools --no-audit --no-fund playwright@1.62.1
+        shell: pwsh
+        run: |
+          if (-not (Test-Path build/browser-tools/node_modules/playwright)) {
+            npm install --prefix build/browser-tools --no-audit --no-fund playwright@1.62.1
+          }
       - name: Headless Edge interface smoke checks
         env:
           PLAYWRIGHT_BROWSER_CHANNEL: msedge
@@ -72,7 +124,7 @@ jobs:
 
   installer-smoke:
     if: github.event_name == 'workflow_dispatch' && inputs.installer_smoke
-    needs: verify
+    needs: verify-windows
     runs-on: windows-2022
     timeout-minutes: 25
     strategy:

@@ -43,15 +43,21 @@ SOURCE_FILES = (
     "tests/read_web_template.cjs", "tests/test_web_resources.py",
     "tests/test_install_directory_confirmation.py", "tests/test_install_directory_confirmation.cjs",
     "tests/test_player_volume.py",
-    "tests/test_installation_status.py", "tests/test_install_recovery.py", "tests/test_session_client.py", "tests/test_playlists.py", "tests/test_playlists.cjs", "tests/test_playlist_sync.cjs", "tests/test_reviews.py", "tests/test_reviews_write.cjs", "tests/test_notifications.py", "tests/test_upload.py", "tests/test_auto_update.py",
+    "tests/test_installation_status.py", "tests/test_install_recovery.py", "tests/test_session_client.py",
+    "tests/test_playlists.py", "tests/test_playlists.cjs", "tests/test_playlist_sync.cjs",
+    "tests/test_reviews.py", "tests/test_reviews_write.cjs", "tests/test_notifications.py",
+    "tests/test_upload.py", "tests/test_auto_update.py", "tests/test_auto_update.cjs",
+    "tests/test_desktop_login.py", "tests/test_popover_engine.cjs", "tests/test_user_profile.cjs",
     "tests/test_build.py", "scripts/windows_smoke.py", "scripts/installer_cancel_smoke.py", "scripts/browser_smoke.cjs", ".github/workflows/verify.yml",
     *WEB_FILES, "scripts/build.py", "scripts/windows.iss", "scripts/build_web.py", *WEB_SRC_FILES,
-    "assets/spinshare-browser.png", "assets/spinshare-browser-favicon.png",
+    "assets/spinshare-browser.svg", "assets/spinshare-browser.png", "assets/spinshare-browser-favicon.png",
     "assets/spinshare-browser.ico",
     "assets/windows-version.txt", "assets/README.md", "assets/README.zh-CN.md",
-    "licenses/runtime-notices.txt", "licenses/spinshare-icon-GPL-3.0.txt",
+    "licenses/runtime-notices.txt",
     "licenses/webview2-runtime-license.txt", "licenses/windows-notices.txt",
     "docs/build.md", "docs/build.zh-CN.md",
+    "docs/specs/domain-invariants.md", "docs/specs/spinshare-protocol.md", "docs/specs/release-and-verification.md",
+    "docs/v3-architecture-blueprint.md",
     "docs/images/overview-en.png", "docs/images/overview-zh-CN.png",
     "docs/images/workflow-en.gif", "docs/images/workflow-zh-CN.gif",
 )
@@ -191,7 +197,7 @@ def license_text(sources: dict[str, bytes]) -> bytes:
         (Path(sys.base_prefix) / "LICENSE.txt").read_text(encoding="utf-8-sig"),
     ]
     for name in ("licenses/runtime-notices.txt", "assets/README.md",
-                 "licenses/spinshare-icon-GPL-3.0.txt", "licenses/windows-notices.txt",
+                 "licenses/windows-notices.txt",
                  "licenses/webview2-runtime-license.txt"):
         parts.extend((f"\n===== {name} =====\n", sources[name].decode("utf-8-sig")))
     for line in sources["requirements-build.txt"].decode("utf-8").splitlines():
