@@ -627,7 +627,7 @@ func downloadTool(dir, url, fileName, expectedSHA string) (string, error) {
 func checkSignature(filePath, publisher string) error {
 	escaped := strings.ReplaceAll(filePath, "'", "''")
 	script := "$s=Get-AuthenticodeSignature -LiteralPath '" + escaped + "'; @{status=[string]$s.Status;subject=$s.SignerCertificate.Subject}|ConvertTo-Json -Compress"
-	out, err := cmdOutput("", "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	out, err := ps51Output(script)
 	if err != nil {
 		return fmt.Errorf("signature check failed for %s: %w", filepath.Base(filePath), err)
 	}
@@ -657,8 +657,7 @@ func makeToolRecord(filePath string, ver *string) (toolRecord, error) {
 	}
 	if strings.EqualFold(filepath.Ext(filePath), ".exe") {
 		escaped := strings.ReplaceAll(filePath, "'", "''")
-		out, err := cmdOutput("", "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-			"(Get-Item -LiteralPath '"+escaped+"').VersionInfo.FileVersion")
+		out, err := ps51Output("(Get-Item -LiteralPath '" + escaped + "').VersionInfo.FileVersion")
 		if err == nil {
 			fv := strings.TrimSpace(out)
 			if fv != "" {
@@ -670,6 +669,26 @@ func makeToolRecord(filePath string, ver *string) (toolRecord, error) {
 		}
 	}
 	return rec, nil
+}
+
+func ps51Output(script string) (string, error) {
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	ps51Modules := filepath.Join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "Modules")
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(strings.ToUpper(kv), "PSMODULEPATH=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "PSModulePath="+ps51Modules)
+	cmd.Env = env
+	out, err := cmd.Output()
+	return string(out), err
 }
 
 func resolveOutputDir(root, flagVal string, qa bool) (string, error) {
