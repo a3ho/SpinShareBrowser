@@ -20,6 +20,7 @@ import (
 	"github.com/a3ho/SpinShareBrowser/internal/config"
 	"github.com/a3ho/SpinShareBrowser/internal/fsguard"
 	"github.com/a3ho/SpinShareBrowser/internal/version"
+	"github.com/a3ho/SpinShareBrowser/internal/winutil"
 )
 
 // JobCallback is invoked whenever a job changes state or progress.
@@ -128,10 +129,12 @@ func NewManager(cfgStore *config.Store, opts ManagerOptions) *Manager {
 
 func (m *Manager) defaultHTTPClient() *http.Client {
 	transport := &http.Transport{
+		Proxy: winutil.SystemProxyURL,
 		DialContext: (&net.Dialer{
 			Timeout:   DownloadConnectTimeout,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
+		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   DownloadConnectTimeout,
 		ResponseHeaderTimeout: DownloadConnectTimeout,
 		MaxConnsPerHost:       4,

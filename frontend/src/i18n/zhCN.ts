@@ -30,6 +30,7 @@ export const zhCN: Record<MessageKey, string> = {
   'account.notSignedIn': '未登录',
   'account.signInHint': '登录后可管理歌单、发表评论、查看通知并上传谱面',
   'account.sessionExpired': 'SpinShare 登录状态已过期，请在设置中重新登录',
+  'account.notSignedInError': '请先在设置中登录 SpinShare 账号',
 
   // Global Player
   'player.play': '播放歌曲：{title}',
@@ -197,6 +198,7 @@ export const zhCN: Record<MessageKey, string> = {
   'card.metricReviews': '评论',
   'card.deleteOwnChart': '删除谱面',
   'card.confirmDeleteOwnChart': '确认删除',
+  'card.errDeleteOwnChart': '删除谱面失败，请稍后重试',
 
   // Installation States & Actions
   'install.statusInstalled': '已安装',
@@ -239,6 +241,10 @@ export const zhCN: Record<MessageKey, string> = {
   'reviews.commentPlaceholder': '写下你的评论（1–2000 字）…',
   'reviews.post': '发表评论',
   'reviews.posting': '正在发表…',
+  'reviews.errPostFailed': '评论发表失败，请稍后重试',
+  'reviews.errDeleteFailed': '删除评论失败，请稍后重试',
+  'reviews.errInvalidComment': '评论内容需在 1 到 2000 字之间',
+  'reviews.errNotFound': '未找到该条评论',
 
   // Playlists & Sync
   'playlists.saveAria': '将 {title} 加入歌单',
@@ -262,6 +268,8 @@ export const zhCN: Record<MessageKey, string> = {
   'playlists.syncStop': '停止同步',
   'playlists.syncProgress': '正在安装第 {done} / {total} 首…',
   'playlists.syncDone': '同步完成（成功 {installed} 首，失败 {failed} 首）',
+  'playlists.errActionFailed': '歌单操作失败，请稍后重试',
+  'playlists.errInvalidTitle': '歌单名称需在 1 到 64 字之间',
 
   // Notifications
   'notifications.title': '通知',
@@ -299,6 +307,8 @@ export const zhCN: Record<MessageKey, string> = {
   'upload.submit': '上传谱面',
   'upload.uploading': '正在上传…',
   'upload.success': '谱面上传成功',
+  'upload.errFailed': '谱面上传失败，请检查文件后重试',
+  'upload.errInvalidBackup': '请选择有效的 .zip 谱面压缩包（不超过 512 MB）',
 
   // Settings Dialog
   'settings.title': '设置',

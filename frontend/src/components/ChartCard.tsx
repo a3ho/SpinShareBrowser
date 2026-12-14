@@ -7,6 +7,7 @@ import {
   type ChartItem,
 } from '../lib/chartModel';
 import { getBridge } from '../lib/bridge';
+import { handleUpstreamError } from '../lib/upstreamErrors';
 import {
   IconBookmark,
   IconDisc,
@@ -35,6 +36,7 @@ interface ChartCardProps {
 
 export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTagClick = true }) => {
   const t = useT();
+  const locale = useAppStore((s) => s.locale);
   const exiting = useAppStore((s) => s.exiting);
   const openExternal = useAppStore((s) => s.openExternal);
   const openProfile = useAppStore((s) => s.openProfile);
@@ -140,6 +142,9 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
     try {
       await getBridge().deleteOwnChart(chart.id);
       removeChartLocally(chart.id);
+    } catch (err) {
+      const msg = handleUpstreamError(err, locale, 'card.errDeleteOwnChart');
+      useCatalogStore.getState().showToast('error', msg);
     } finally {
       setDeletingOwn(false);
       setConfirmOwnDelete(false);

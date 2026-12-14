@@ -18,6 +18,7 @@ import (
 	"github.com/a3ho/SpinShareBrowser/internal/config"
 	"github.com/a3ho/SpinShareBrowser/internal/fsguard"
 	"github.com/a3ho/SpinShareBrowser/internal/version"
+	"github.com/a3ho/SpinShareBrowser/internal/winutil"
 )
 
 const (
@@ -118,7 +119,8 @@ func NewService(cfg *config.Store, opts Options) *Service {
 	hc := opts.HTTPClient
 	if hc == nil {
 		hc = &http.Client{
-			Timeout: LookupTimeout,
+			Timeout:   LookupTimeout,
+			Transport: winutil.NewHTTPTransport(nil),
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},

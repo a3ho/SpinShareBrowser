@@ -83,6 +83,38 @@ export const useCatalogStore = create<CatalogStoreState>((set, get) => ({
   toast: null,
 
   loadFromBackend: async () => {
+    // Prefer zero-copy same-origin HTTP fetch (/local/catalog.json) when running inside Wails desktop
+    // to avoid double-encoding 14+ MB JSON across Wails JSON-RPC bindings; fall back seamlessly to
+    // getBridge().getCatalog() in tests / mock environments.
+    const isMocked =
+      typeof window !== 'undefined' &&
+      Boolean((window as { __SPINSHARE_MOCK__?: unknown }).__SPINSHARE_MOCK__);
+    if (!isMocked && typeof fetch === 'function') {
+      try {
+        const [st, resp] = await Promise.all([
+          getBridge().getCatalogStatus(),
+          fetch('/local/catalog.json', { cache: 'no-store' }),
+        ]);
+        const ct = resp.headers.get('content-type') || '';
+        if (resp.ok && ct.includes('application/json')) {
+          const rawList = (await resp.json()) as unknown[];
+          if (Array.isArray(rawList)) {
+            const { charts, byId, byRef } = indexCharts(rawList);
+            set({
+              charts,
+              byId,
+              byRef,
+              status: st,
+              progress: st?.progress ?? defaultProgress,
+            });
+            return st;
+          }
+        }
+      } catch {
+        // Fallback to RPC bridge below.
+      }
+    }
+
     const payload = await getBridge().getCatalog();
     const { charts, byId, byRef } = indexCharts(payload.charts ?? []);
     set({

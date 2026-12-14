@@ -1,0 +1,68 @@
+import { translate, type Locale, type MessageKey } from '../i18n';
+import { useCatalogStore } from '../stores/catalogStore';
+import { useSessionStore } from '../stores/sessionStore';
+
+const CODE_PREFIX_RE = /^([a-z][a-z0-9_]*)(?::|$)/;
+
+/**
+ * Extracts a structured backend error code from a Wails RPC Error or string.
+ */
+export function extractUpstreamErrorCode(err: unknown): string {
+  const raw = (err instanceof Error ? err.message : String(err ?? '')).trim();
+  if (!raw) return '';
+  if (raw === 'session_expired' || raw.includes('session_expired')) {
+    return 'session_expired';
+  }
+  if (raw === 'not_connected' || raw.includes('not_connected')) {
+    return 'not_connected';
+  }
+  const m = raw.match(CODE_PREFIX_RE);
+  if (m) return m[1];
+  if (raw.toLowerCase().includes('could not verify published review')) {
+    return 'post_unverified';
+  }
+  return '';
+}
+
+/**
+ * Maps a backend upstream/session error into a localized user-facing message.
+ * When the error indicates session expiry, converges session state to signed-out
+ * and displays a localized toast so the user knows to sign in again.
+ */
+export function handleUpstreamError(
+  err: unknown,
+  locale: Locale,
+  fallbackKey: MessageKey,
+): string {
+  const code = extractUpstreamErrorCode(err);
+
+  if (code === 'session_expired') {
+    const msg = translate(locale, 'account.sessionExpired');
+    const sess = useSessionStore.getState();
+    if (sess.status.connected) {
+      sess.setSessionStatus({ connected: false, userId: 0, username: '', loginActive: false });
+    }
+    useCatalogStore.getState().showToast('error', msg);
+    return msg;
+  }
+  if (code === 'not_connected') {
+    return translate(locale, 'account.notSignedInError');
+  }
+
+  switch (code) {
+    case 'invalid_comment':
+      return translate(locale, 'reviews.errInvalidComment');
+    case 'review_not_found':
+      return translate(locale, 'reviews.errNotFound');
+    case 'post_unverified':
+      return translate(locale, 'reviews.errPostFailed');
+    case 'delete_unverified':
+      return translate(locale, fallbackKey);
+    case 'invalid_title':
+      return translate(locale, 'playlists.errInvalidTitle');
+    case 'invalid_backup':
+      return translate(locale, 'upload.errInvalidBackup');
+    default:
+      return translate(locale, fallbackKey);
+  }
+}

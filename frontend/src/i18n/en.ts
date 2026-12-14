@@ -28,6 +28,7 @@ export const en = {
   'account.notSignedIn': 'Not signed in',
   'account.signInHint': 'Sign in to manage playlists, post reviews, check notifications, and upload charts',
   'account.sessionExpired': 'Your SpinShare session expired. Sign in again in Settings',
+  'account.notSignedInError': 'Please sign in to SpinShare in Settings first',
 
   // Global Player
   'player.play': 'Play song: {title}',
@@ -195,6 +196,7 @@ export const en = {
   'card.metricReviews': 'Reviews',
   'card.deleteOwnChart': 'Delete chart',
   'card.confirmDeleteOwnChart': 'Confirm delete',
+  'card.errDeleteOwnChart': 'Could not delete chart. Please try again later',
 
   // Installation States & Actions
   'install.statusInstalled': 'Installed',
@@ -237,6 +239,10 @@ export const en = {
   'reviews.commentPlaceholder': 'Write your review (1–2000 characters)…',
   'reviews.post': 'Post review',
   'reviews.posting': 'Posting…',
+  'reviews.errPostFailed': 'Could not publish review. Please try again later',
+  'reviews.errDeleteFailed': 'Could not delete review. Please try again later',
+  'reviews.errInvalidComment': 'Review must be between 1 and 2000 characters',
+  'reviews.errNotFound': 'This review could not be found',
 
   // Playlists & Sync
   'playlists.saveAria': 'Add {title} to playlists',
@@ -260,6 +266,8 @@ export const en = {
   'playlists.syncStop': 'Stop sync',
   'playlists.syncProgress': 'Installing {done} of {total}…',
   'playlists.syncDone': 'Sync complete ({installed} installed, {failed} failed)',
+  'playlists.errActionFailed': 'Could not update playlists. Please try again later',
+  'playlists.errInvalidTitle': 'Playlist name must be between 1 and 64 characters',
 
   // Notifications
   'notifications.title': 'Notifications',
@@ -297,6 +305,8 @@ export const en = {
   'upload.submit': 'Upload chart',
   'upload.uploading': 'Uploading…',
   'upload.success': 'Chart uploaded successfully',
+  'upload.errFailed': 'Chart upload failed. Please check the file and try again',
+  'upload.errInvalidBackup': 'Please select a valid .zip chart archive (up to 512 MB)',
 
   // Settings Dialog
   'settings.title': 'Settings',

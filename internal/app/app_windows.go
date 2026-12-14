@@ -437,11 +437,24 @@ func Run(opts RunOptions) int {
 	}
 	defer ctrl.Close()
 
-	// Asset middleware: serves /media/preview/<token> read-only OGG streams and attaches strict CSP.
+	// Asset middleware: serves /media/preview/<token> read-only OGG streams, zero-copy
+	// /local/catalog.json for cached charts, and attaches strict CSP to all HTML/UI assets.
 	assetMiddleware := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, preview.MediaPrefix) {
 				prevSvc.ServeHTTP(w, r)
+				return
+			}
+			if r.URL.Path == "/local/catalog.json" && r.Method == http.MethodGet {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				raw := catStore.RawData()
+				if len(raw) == 0 {
+					_, _ = w.Write([]byte("[]"))
+					return
+				}
+				_, _ = w.Write(raw)
 				return
 			}
 			w.Header().Set("Content-Security-Policy", strictCSP)

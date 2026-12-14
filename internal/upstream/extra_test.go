@@ -87,3 +87,83 @@ func TestCreatePlaylistGeneratesPNGAndNotificationsParse(t *testing.T) {
 		t.Fatalf("ClearNotification failed: rem=%d err=%v", rem, err)
 	}
 }
+
+func TestPostReviewWarmsGetAndDetectsExpiredSession(t *testing.T) {
+	var mu sync.Mutex
+	var seq []string
+	var reviews []map[string]any
+
+	client, _ := setupUpstreamTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/api/song/15548/reviews":
+			if len(reviews) == 0 {
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": 200, "data": map[string]any{"average": false}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": 200, "data": map[string]any{"average": 1, "reviews": reviews}})
+		case r.URL.Path == "/song/15548" && r.Method == http.MethodGet:
+			seq = append(seq, "GET:"+r.URL.RawQuery)
+			_, _ = w.Write([]byte(`<html><aside><nav class="items-right"><a href="/user/7">Alice</a></nav></aside><form><textarea name="reviewComment"></textarea></form></html>`))
+		case r.URL.Path == "/song/15548" && r.Method == http.MethodPost:
+			seq = append(seq, "POST:"+r.URL.RawQuery)
+			_ = r.ParseForm()
+			reviews = append(reviews, map[string]any{
+				"id":          801,
+				"recommended": r.FormValue("reviewRecommended") == "yes",
+				"comment":     r.FormValue("reviewComment"),
+				"reviewDate":  "2026-12-14",
+				"user":        map[string]any{"id": 7, "username": "Alice"},
+			})
+			_, _ = w.Write([]byte(`<html><aside><nav class="items-right"><a href="/user/7">Alice</a></nav></aside></html>`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+
+	rev, err := client.PostReview(context.Background(), 15548, true, "Great flow!")
+	if err != nil || rev.ID != 801 || rev.Comment != "Great flow!" {
+		t.Fatalf("PostReview failed: %+v err=%v", rev, err)
+	}
+	if len(seq) != 2 || seq[0] != "GET:tab=reviews&action=add" || seq[1] != "POST:tab=reviews&action=add" {
+		t.Fatalf("expected GET then POST on review route, got %v", seq)
+	}
+
+	// Now test anonymous response on public song page: must return session_expired BEFORE POST!
+	var postCount int
+	anonClient, _ := setupUpstreamTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/song/15548/reviews":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": 200, "data": map[string]any{"average": false}})
+		case r.URL.Path == "/song/15548" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`<html><aside><nav class="items-right"><a class="item" href="/login"></a></nav></aside><form><textarea name="reviewComment"></textarea></form></html>`))
+		case r.URL.Path == "/song/15548" && r.Method == http.MethodPost:
+			postCount++
+			w.WriteHeader(200)
+		case r.URL.Path == "/" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`<html><aside><nav class="items-right"><a class="item" href="/login"></a></nav></aside></html>`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+
+	_, err = anonClient.PostReview(context.Background(), 15548, true, "Should detect expired")
+	if ErrorCode(err) != "session_expired" {
+		t.Fatalf("expected session_expired on anonymous review page, got %v (code=%q)", err, ErrorCode(err))
+	}
+	if postCount != 0 {
+		t.Fatalf("expected 0 POST calls when GET already revealed expired session, got %d", postCount)
+	}
+	if anonClient.sess.Status().Connected {
+		t.Fatal("expected session store to be expired after anonymous song page")
+	}
+
+	// FetchNotifications on anonymous home page must also return session_expired.
+	anonClient2, _ := setupUpstreamTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<html><aside><nav class="items-right"><a class="item" href="/login"></a></nav></aside></html>`))
+	}))
+	if _, err := anonClient2.FetchNotifications(context.Background()); ErrorCode(err) != "session_expired" {
+		t.Fatalf("expected session_expired on anonymous home notifications, got %v", err)
+	}
+}

@@ -2,12 +2,14 @@ import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { getBridge, type PickedFileHandle, type UploadOptions } from '../lib/bridge';
 import { IconClose } from '../lib/icons';
+import { handleUpstreamError } from '../lib/upstreamErrors';
 import { useAppStore, useT } from '../stores/appStore';
 import { ChoiceSelect } from './ChoiceSelect';
 import styles from './UploadDialog.module.css';
 
 export const UploadDialog: React.FC = () => {
   const t = useT();
+  const locale = useAppStore((s) => s.locale);
   const open = useAppStore((s) => s.uploadOpen);
   const setOpen = useAppStore((s) => s.setUploadOpen);
 
@@ -36,8 +38,11 @@ export const UploadDialog: React.FC = () => {
           setOptions(opts);
         }
       })
-      .catch(() => {});
-  }, [open]);
+      .catch((err: unknown) => {
+        const msg = handleUpstreamError(err, locale, 'upload.errFailed');
+        setError(msg);
+      });
+  }, [open, locale]);
 
   const handlePickZip = async () => {
     setError('');
@@ -47,7 +52,7 @@ export const UploadDialog: React.FC = () => {
         setPicked(res.handle);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(handleUpstreamError(err, locale, 'upload.errInvalidBackup'));
     }
   };
 
@@ -70,7 +75,7 @@ export const UploadDialog: React.FC = () => {
       setDescription('');
       setTags('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(handleUpstreamError(err, locale, 'upload.errFailed'));
     } finally {
       setUploading(false);
     }

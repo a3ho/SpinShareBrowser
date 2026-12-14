@@ -27,6 +27,10 @@ const (
 	DefaultOrigin    = "https://spinsha.re"
 	WriteMinGap      = 1200 * time.Millisecond
 	DefaultWriteWait = 300 * time.Second
+
+	// Legacy pywebview/WebView2 exports session cookies without an expiry date as
+	// 2001-01-01T00:00:00Z (978307200) or earlier; treat <= this sentinel as nil.
+	legacySessionCookieSentinel int64 = 978307200
 )
 
 var (
@@ -78,6 +82,16 @@ func IsSpinShareDomain(domain string) bool {
 	return d == "spinsha.re" || strings.HasSuffix(d, ".spinsha.re")
 }
 
+// IsAnalyticsCookie reports whether a cookie name belongs to non-auth web analytics
+// trackers (such as Google Analytics) that must never be treated as an auth credential.
+func IsAnalyticsCookie(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "_ga" || lower == "_gid" || lower == "_gat" {
+		return true
+	}
+	return strings.HasPrefix(lower, "_ga_") || strings.HasPrefix(lower, "_gat_")
+}
+
 // ValidateData validates decrypted session.dat schema and filters cookies strictly.
 func ValidateData(d Data) (Data, error) {
 	if d.SchemaVersion != 1 {
@@ -88,13 +102,13 @@ func ValidateData(d Data) (Data, error) {
 	}
 	validCookies := make([]Cookie, 0, len(d.Cookies))
 	for _, c := range d.Cookies {
-		if strings.TrimSpace(c.Name) == "" || !IsSpinShareDomain(c.Domain) {
+		if strings.TrimSpace(c.Name) == "" || !IsSpinShareDomain(c.Domain) || IsAnalyticsCookie(c.Name) {
 			continue
 		}
 		if c.Path == "" {
 			c.Path = "/"
 		}
-		if c.Expires != nil && *c.Expires < 946684800 { // year < 2000 normalized to nil
+		if c.Expires != nil && *c.Expires <= legacySessionCookieSentinel {
 			c.Expires = nil
 		}
 		validCookies = append(validCookies, c)
@@ -104,6 +118,36 @@ func ValidateData(d Data) (Data, error) {
 	}
 	d.Cookies = validCookies
 	return d, nil
+}
+
+// hasLiveSession verifies whether the validated cookies can still represent a live sign-in.
+// If Symfony's persistent REMEMBERME cookie is present and expired (with no other live
+// persistent auth cookie), or if all stored cookies are already expired, the saved session
+// is stale and must not be reported as connected.
+func hasLiveSession(d Data, nowUnix int64) bool {
+	hasLiveAny := false
+	hasLivePersistent := false
+	hasExpiredRememberMe := false
+	for _, c := range d.Cookies {
+		isRemember := strings.EqualFold(c.Name, "REMEMBERME")
+		if c.Expires == nil {
+			hasLiveAny = true
+			continue
+		}
+		if *c.Expires > nowUnix {
+			hasLiveAny = true
+			hasLivePersistent = true
+		} else if isRemember {
+			hasExpiredRememberMe = true
+		}
+	}
+	if !hasLiveAny {
+		return false
+	}
+	if hasExpiredRememberMe && !hasLivePersistent {
+		return false
+	}
+	return true
 }
 
 // WriteQueue serializes all user-initiated upstream web writes with >= 1.2s monotonic spacing
@@ -175,7 +219,10 @@ func NewStore(stateDir, tempDir string, opts StoreOptions) *Store {
 	}
 	hc := opts.HTTPClient
 	if hc == nil {
-		hc = &http.Client{Timeout: 60 * time.Second}
+		hc = &http.Client{
+			Timeout:   60 * time.Second,
+			Transport: winutil.NewHTTPTransport(nil),
+		}
 	}
 	s := &Store{
 		stateDir:   stateDir,
@@ -216,6 +263,12 @@ func (s *Store) Load() error {
 	valid, err := ValidateData(parsed)
 	if err != nil {
 		return err
+	}
+	if !hasLiveSession(valid, time.Now().Unix()) {
+		s.mu.Lock()
+		s.data = nil
+		s.mu.Unlock()
+		return ErrSessionExpired
 	}
 	s.mu.Lock()
 	s.data = &valid
@@ -267,6 +320,22 @@ func (s *Store) Clear() error {
 		cb(st)
 	}
 	return nil
+}
+
+// Expire clears an upstream-rejected session both in memory and on disk,
+// notifying listeners once when transitioning from connected to signed out.
+func (s *Store) Expire() {
+	path := filepath.Join(s.stateDir, SessionFileName)
+	_ = os.Remove(path)
+	s.mu.Lock()
+	wasConnected := s.data != nil
+	s.data = nil
+	st := s.statusLocked()
+	cb := s.onChange
+	s.mu.Unlock()
+	if wasConnected && cb != nil {
+		cb(st)
+	}
 }
 
 // SetLoginActive toggles the login-window-open indicator and notifies listeners.
@@ -380,11 +449,6 @@ func (s *Store) DoRequest(ctx context.Context, method, pathOrURL, contentType st
 	}
 	defer resp.Body.Close()
 
-	rotated = append(rotated, resp.Cookies()...)
-	if len(rotated) > 0 {
-		s.mergeRotatedCookies(rotated)
-	}
-
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxPageBytes+1))
 	if err != nil {
 		return resp.StatusCode, resp.Request.URL, nil, err
@@ -394,7 +458,13 @@ func (s *Store) DoRequest(ctx context.Context, method, pathOrURL, contentType st
 	}
 
 	if LooksLikeLoginPage(resp.Request.URL, raw) {
+		s.Expire()
 		return resp.StatusCode, resp.Request.URL, raw, ErrSessionExpired
+	}
+
+	rotated = append(rotated, resp.Cookies()...)
+	if len(rotated) > 0 {
+		s.mergeRotatedCookies(rotated)
 	}
 	return resp.StatusCode, resp.Request.URL, raw, nil
 }
@@ -421,7 +491,7 @@ func mergeCookies(existing []Cookie, incoming []*http.Cookie) []Cookie {
 	out := append([]Cookie(nil), existing...)
 	nowUnix := time.Now().Unix()
 	for _, ic := range incoming {
-		if ic == nil || strings.TrimSpace(ic.Name) == "" {
+		if ic == nil || strings.TrimSpace(ic.Name) == "" || IsAnalyticsCookie(ic.Name) {
 			continue
 		}
 		dom := ic.Domain
@@ -437,7 +507,7 @@ func mergeCookies(existing []Cookie, incoming []*http.Cookie) []Cookie {
 		}
 		deleted := ic.MaxAge < 0 || (!ic.Expires.IsZero() && ic.Expires.Unix() <= nowUnix)
 		var expPtr *int64
-		if !ic.Expires.IsZero() && ic.Expires.Unix() >= 946684800 {
+		if !ic.Expires.IsZero() && ic.Expires.Unix() > legacySessionCookieSentinel {
 			u := ic.Expires.Unix()
 			expPtr = &u
 		} else if ic.MaxAge > 0 {
@@ -515,7 +585,8 @@ func buildCookieHeader(cookies []Cookie, target *url.URL) string {
 	return strings.Join(parts, "; ")
 }
 
-// LooksLikeLoginPage detects SpinShare Symfony login redirects or embedded login forms.
+// LooksLikeLoginPage detects SpinShare Symfony login redirects, embedded login forms,
+// or public SpinShare pages rendered with the anonymous <aside> navigation bar.
 func LooksLikeLoginPage(finalURL *url.URL, body []byte) bool {
 	if finalURL != nil && strings.HasPrefix(strings.ToLower(finalURL.Path), "/login") {
 		return true
@@ -524,7 +595,52 @@ func LooksLikeLoginPage(finalURL *url.URL, body []byte) bool {
 	if limit > 65536 {
 		limit = 65536
 	}
-	return bytes.Contains(body[:limit], []byte(`name="_username"`))
+	head := body[:limit]
+	if bytes.Contains(head, []byte(`name="_username"`)) {
+		return true
+	}
+	return asideShowsAnonymousLogin(head)
+}
+
+// asideShowsAnonymousLogin parses the SpinShare site navigation <aside> block and returns
+// true when it renders a /login link without any authenticated /logout or /user/ link.
+func asideShowsAnonymousLogin(head []byte) bool {
+	lower := bytes.ToLower(head)
+	start := bytes.Index(lower, []byte("<aside"))
+	if start < 0 {
+		return false
+	}
+	endRel := bytes.Index(lower[start:], []byte("</aside>"))
+	if endRel < 0 {
+		return false
+	}
+	snippet := head[start : start+endRel+len("</aside>")]
+	doc, err := html.Parse(bytes.NewReader(snippet))
+	if err != nil {
+		return false
+	}
+	hasLoginLink := false
+	hasSignedInLink := false
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "a" {
+			for _, a := range n.Attr {
+				if a.Key == "href" {
+					href := strings.ToLower(strings.TrimSpace(a.Val))
+					if href == "/login" || strings.HasPrefix(href, "/login?") {
+						hasLoginLink = true
+					} else if href == "/logout" || strings.HasPrefix(href, "/logout?") || strings.HasPrefix(href, "/user/") {
+						hasSignedInLink = true
+					}
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return hasLoginLink && !hasSignedInLink
 }
 
 // ExtractCSRFToken parses HTML using golang.org/x/net/html and returns the value of

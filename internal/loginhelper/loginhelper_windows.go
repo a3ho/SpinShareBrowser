@@ -21,6 +21,7 @@ import (
 	"github.com/a3ho/SpinShareBrowser/internal/fsguard"
 	"github.com/a3ho/SpinShareBrowser/internal/session"
 	"github.com/a3ho/SpinShareBrowser/internal/version"
+	"github.com/a3ho/SpinShareBrowser/internal/winutil"
 	"github.com/wailsapp/go-webview2/pkg/edge"
 	"golang.org/x/sys/windows"
 )
@@ -639,11 +640,11 @@ func Run(stateDir string) int {
 				exp, _ := ck.GetExpires()
 				sec, _ := ck.GetIsSecure()
 				ck.Release()
-				if !session.IsSpinShareDomain(dom) || strings.TrimSpace(name) == "" {
+				if !session.IsSpinShareDomain(dom) || strings.TrimSpace(name) == "" || session.IsAnalyticsCookie(name) {
 					continue
 				}
 				var expPtr *int64
-				if exp >= 946684800 {
+				if exp > 978307200 {
 					v := int64(exp)
 					expPtr = &v
 				}
@@ -755,7 +756,8 @@ func fetchUsername(userID int64, ua string, cookies []session.Cookie) (string, e
 	}
 	req.Header.Set("Cookie", strings.Join(parts, "; "))
 
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	hc := &http.Client{Timeout: 15 * time.Second, Transport: winutil.NewHTTPTransport(nil)}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return "", err
 	}

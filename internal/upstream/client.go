@@ -25,6 +25,7 @@ import (
 	"github.com/a3ho/SpinShareBrowser/internal/fsguard"
 	"github.com/a3ho/SpinShareBrowser/internal/session"
 	"github.com/a3ho/SpinShareBrowser/internal/version"
+	"github.com/a3ho/SpinShareBrowser/internal/winutil"
 	"golang.org/x/net/html"
 )
 
@@ -52,6 +53,9 @@ type UpstreamError struct {
 }
 
 func (e *UpstreamError) Error() string {
+	if e.Code != "" && e.Message != "" {
+		return e.Code + ": " + e.Message
+	}
 	if e.Message != "" {
 		return e.Message
 	}
@@ -178,7 +182,10 @@ type Client struct {
 // NewClient constructs an upstream SpinShare client backed by session.Store.
 func NewClient(sess *session.Store, httpClient *http.Client) *Client {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: PublicAPITimeout}
+		httpClient = &http.Client{
+			Timeout:   PublicAPITimeout,
+			Transport: winutil.NewHTTPTransport(nil),
+		}
 	}
 	return &Client{
 		sess:       sess,
@@ -739,6 +746,13 @@ func (c *Client) PostReview(ctx context.Context, songID int64, recommended bool,
 			}
 		}
 
+		reviewPath := fmt.Sprintf("/song/%d?tab=reviews&action=add", songID)
+		// Warm the review form route first (matching SpinShare's web flow and verifying
+		// live session status via <aside> before submitting the form).
+		if _, _, _, err := c.sess.DoRequest(qCtx, http.MethodGet, reviewPath, "", nil, 30*time.Second); err != nil {
+			return err
+		}
+
 		recVal := "no"
 		if recommended {
 			recVal = "yes"
@@ -748,7 +762,7 @@ func (c *Client) PostReview(ctx context.Context, songID int64, recommended bool,
 		form.Set("reviewComment", comment)
 		form.Set("submitReview", "Submit")
 
-		if _, _, _, err := c.sess.DoRequest(qCtx, http.MethodPost, fmt.Sprintf("/song/%d?tab=reviews&action=add", songID), "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), 30*time.Second); err != nil {
+		if _, _, _, err := c.sess.DoRequest(qCtx, http.MethodPost, reviewPath, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), 30*time.Second); err != nil {
 			return err
 		}
 

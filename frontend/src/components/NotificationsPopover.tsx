@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { sanitizeCoverURL } from '../lib/chartModel';
 import { IconBell, IconClose } from '../lib/icons';
+import { extractUpstreamErrorCode, handleUpstreamError } from '../lib/upstreamErrors';
 import { useAppStore, useT } from '../stores/appStore';
 import { useCatalogStore } from '../stores/catalogStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -11,6 +12,7 @@ const NOTIF_REF_RE = /\/uploads\/thumbnail\/(spinshare_[a-f0-9]{1,64})\.jpg/i;
 
 export const NotificationsPopover: React.FC = () => {
   const t = useT();
+  const locale = useAppStore((s) => s.locale);
   const openChartOverlay = useAppStore((s) => s.openChartOverlay);
   const byRef = useCatalogStore((s) => s.byRef);
 
@@ -28,7 +30,13 @@ export const NotificationsPopover: React.FC = () => {
     setOpen(next);
     if (next) {
       // Explicit user-open only (never background-polled!).
-      void loadNotifications();
+      void loadNotifications().then(() => {
+        const err = useSessionStore.getState().notificationsError;
+        if (err && extractUpstreamErrorCode(err) === 'session_expired') {
+          setOpen(false);
+          handleUpstreamError(err, locale, 'notifications.error');
+        }
+      });
     }
   };
 
@@ -53,7 +61,12 @@ export const NotificationsPopover: React.FC = () => {
               <button
                 type="button"
                 className={styles.clearAllBtn}
-                onClick={() => void clearAllNotifications()}
+                onClick={() =>
+                  void clearAllNotifications().catch((err: unknown) => {
+                    if (extractUpstreamErrorCode(err) === 'session_expired') setOpen(false);
+                    handleUpstreamError(err, locale, 'notifications.error');
+                  })
+                }
               >
                 {t('notifications.clearAll')}
               </button>
@@ -97,7 +110,12 @@ export const NotificationsPopover: React.FC = () => {
                     type="button"
                     className={styles.dismissBtn}
                     aria-label={t('notifications.clearOne')}
-                    onClick={() => void clearNotification(item.id)}
+                    onClick={() =>
+                      void clearNotification(item.id).catch((err: unknown) => {
+                        if (extractUpstreamErrorCode(err) === 'session_expired') setOpen(false);
+                        handleUpstreamError(err, locale, 'notifications.error');
+                      })
+                    }
                   >
                     <IconClose size={13} />
                   </button>

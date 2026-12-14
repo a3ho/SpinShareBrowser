@@ -3,6 +3,7 @@ import * as Popover from '@radix-ui/react-popover';
 import { formatDuration } from '../i18n';
 import { formatReviewDate, sanitizeAvatarURL, type ChartItem } from '../lib/chartModel';
 import { IconChevronDown, IconComment, IconRefresh } from '../lib/icons';
+import { handleUpstreamError } from '../lib/upstreamErrors';
 import { useAppStore, useT } from '../stores/appStore';
 import { useSessionStore } from '../stores/sessionStore';
 import styles from './ReviewPanel.module.css';
@@ -65,7 +66,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
       await postReview(chart.id, recommended, trimmed);
       setComment('');
     } catch (err) {
-      setComposeError(err instanceof Error ? err.message : String(err));
+      setComposeError(handleUpstreamError(err, locale, 'reviews.errPostFailed'));
     } finally {
       setSubmitting(false);
     }
@@ -84,7 +85,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
     try {
       await deleteReview(chart.id, reviewId);
     } catch (err) {
-      setComposeError(err instanceof Error ? err.message : String(err));
+      setComposeError(handleUpstreamError(err, locale, 'reviews.errDeleteFailed'));
     }
   };
 

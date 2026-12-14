@@ -24,6 +24,7 @@ import (
 
 	"github.com/a3ho/SpinShareBrowser/internal/fsguard"
 	"github.com/a3ho/SpinShareBrowser/internal/version"
+	"github.com/a3ho/SpinShareBrowser/internal/winutil"
 )
 
 const (
@@ -774,45 +775,17 @@ func (s *Store) dialUpstream(ctx context.Context) (net.Conn, *url.URL, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	host := u.Hostname()
-	port := u.Port()
-	if port == "" {
-		if strings.EqualFold(u.Scheme, "https") {
-			port = "443"
-		} else {
-			port = "80"
-		}
-	}
 	dialCtx, cancel := context.WithTimeout(ctx, ConnectTimeout)
 	defer cancel()
-	dialer := &net.Dialer{Timeout: ConnectTimeout}
-	rawConn, err := dialer.DialContext(dialCtx, "tcp", net.JoinHostPort(host, port))
+	conn, err := winutil.DialThroughSystemProxy(dialCtx, u, s.tlsConfig)
 	if err != nil {
 		return nil, nil, err
 	}
-	if strings.EqualFold(u.Scheme, "https") {
-		tlsCfg := &tls.Config{
-			ServerName: host,
-			MinVersion: tls.VersionTLS12,
-		}
-		if s.tlsConfig != nil {
-			tlsCfg = s.tlsConfig.Clone()
-			if tlsCfg.ServerName == "" {
-				tlsCfg.ServerName = host
-			}
-		}
-		tlsConn := tls.Client(rawConn, tlsCfg)
-		if err := tlsConn.HandshakeContext(dialCtx); err != nil {
-			_ = rawConn.Close()
-			return nil, nil, err
-		}
-		return tlsConn, u, nil
-	}
-	return rawConn, u, nil
+	return conn, u, nil
 }
 
 func (s *Store) exchangeCharts(ctx context.Context, conn net.Conn, u *url.URL, channel string) (json.RawMessage, map[string]ChartSummary, int, string, error) {
-	const reqBody = `{"searchQuery":"","diffEasy":true,"diffNormal":true,"diffHard":true,"diffExpert":true,"diffXD":true,"diffRatingFrom":0,"diffRatingTo":999,"showExplicit":true}`
+	const reqBody = `{"searchQuery":"","diffEasy":true,"diffNormal":true,"diffHard":true,"diffExpert":true,"diffXD":true,"diffRemiXD":true,"diffRatingFrom":0,"diffRatingTo":999,"showExplicit":true}`
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), strings.NewReader(reqBody))
 	if err != nil {
@@ -867,6 +840,7 @@ func (s *Store) exchangeCharts(ctx context.Context, conn net.Conn, u *url.URL, c
 	var wireBuf bytes.Buffer
 	chunk := make([]byte, 64*1024)
 	var wireReceived int64
+	var lastProgressEmit time.Time
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, 0, "charts_remote_timeout", err
@@ -887,9 +861,14 @@ func (s *Store) exchangeCharts(ctx context.Context, conn net.Conn, u *url.URL, c
 				return nil, nil, 0, "charts_response_too_large", errors.New("response exceeds 32 MiB limit")
 			}
 			wireBuf.Write(chunk[:n])
-			s.setProgress(Progress{InProgress: true, Channel: channel, Phase: "receiving", BytesReceived: wireReceived, ContentLength: expectedLen})
+			now := time.Now()
+			if lastProgressEmit.IsZero() || now.Sub(lastProgressEmit) >= 100*time.Millisecond {
+				lastProgressEmit = now
+				s.setProgress(Progress{InProgress: true, Channel: channel, Phase: "receiving", BytesReceived: wireReceived, ContentLength: expectedLen})
+			}
 		}
 		if readErr == io.EOF {
+			s.setProgress(Progress{InProgress: true, Channel: channel, Phase: "receiving", BytesReceived: wireReceived, ContentLength: expectedLen})
 			break
 		}
 		if readErr != nil {

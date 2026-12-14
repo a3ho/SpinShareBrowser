@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import * as Popover from '@radix-ui/react-popover';
 import { sanitizeCoverURL } from '../lib/chartModel';
 import { IconClose } from '../lib/icons';
+import { handleUpstreamError } from '../lib/upstreamErrors';
 import { useAppStore, useT } from '../stores/appStore';
 import { useCatalogStore } from '../stores/catalogStore';
 import { useInstallStore } from '../stores/installStore';
@@ -20,6 +21,7 @@ export const PlaylistPickerPopover: React.FC<PlaylistPickerProps> = ({
   trigger,
 }) => {
   const t = useT();
+  const locale = useAppStore((s) => s.locale);
   const myPlaylists = useSessionStore((s) => s.myPlaylists);
   const currentIds = useSessionStore((s) => s.songPlaylists[songId]);
   const refreshMyPlaylists = useSessionStore((s) => s.refreshMyPlaylists);
@@ -62,7 +64,7 @@ export const PlaylistPickerPopover: React.FC<PlaylistPickerProps> = ({
       setNewName('');
       setChecked((prev) => new Set(prev).add(created.id));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(handleUpstreamError(err, locale, 'playlists.errActionFailed'));
     } finally {
       setCreating(false);
     }
@@ -75,7 +77,7 @@ export const PlaylistPickerPopover: React.FC<PlaylistPickerProps> = ({
       await saveSongPlaylists(songId, Array.from(checked));
       setOpen(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(handleUpstreamError(err, locale, 'playlists.errActionFailed'));
     } finally {
       setSaving(false);
     }
@@ -140,6 +142,7 @@ export const PlaylistPickerPopover: React.FC<PlaylistPickerProps> = ({
 
 export const MyPlaylistsDialog: React.FC = () => {
   const t = useT();
+  const locale = useAppStore((s) => s.locale);
   const open = useAppStore((s) => s.playlistsOpen);
   const setOpen = useAppStore((s) => s.setPlaylistsOpen);
   const openChartOverlay = useAppStore((s) => s.openChartOverlay);
@@ -173,7 +176,7 @@ export const MyPlaylistsDialog: React.FC = () => {
       await createPlaylist(title);
       setNewName('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(handleUpstreamError(err, locale, 'playlists.errActionFailed'));
     } finally {
       setCreating(false);
     }
@@ -198,7 +201,7 @@ export const MyPlaylistsDialog: React.FC = () => {
     try {
       await deletePlaylist(id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(handleUpstreamError(err, locale, 'playlists.errActionFailed'));
     }
   };
 
