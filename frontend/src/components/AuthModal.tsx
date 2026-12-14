@@ -280,8 +280,11 @@ export const AuthModal: React.FC = () => {
                 type="button"
                 className={styles.eyeBtn}
                 aria-label={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
+                aria-pressed={showPassword}
                 disabled={isBusy}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setShowPassword((v) => !v)}
+                data-testid="auth-password-toggle"
               >
                 {showPassword ? <IconEyeOff size={15} /> : <IconEye size={15} />}
               </button>

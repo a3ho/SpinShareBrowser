@@ -39,10 +39,12 @@ export const DateCalendar: React.FC<DateCalendarProps> = ({
   const [viewMonth, setViewMonth] = useState(() => Number(initialYMD.slice(5, 7)) - 1);
   const [focusedYMD, setFocusedYMD] = useState(initialYMD);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const interactedOutsideRef = useRef(false);
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (next) {
+      interactedOutsideRef.current = false;
       const target = isValidYMD(value) ? value : todayYMD;
       setViewYear(Number(target.slice(0, 4)));
       setViewMonth(Number(target.slice(5, 7)) - 1);
@@ -178,9 +180,16 @@ export const DateCalendar: React.FC<DateCalendarProps> = ({
           align="start"
           sideOffset={8}
           className={styles.popover}
+          onInteractOutside={() => {
+            interactedOutsideRef.current = true;
+          }}
           onCloseAutoFocus={(e) => {
             e.preventDefault();
-            triggerRef.current?.focus({ preventScroll: true });
+            const outside = interactedOutsideRef.current;
+            interactedOutsideRef.current = false;
+            if (!outside) {
+              triggerRef.current?.focus({ preventScroll: true });
+            }
           }}
         >
           <div className={styles.header}>

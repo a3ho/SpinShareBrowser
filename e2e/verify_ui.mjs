@@ -511,6 +511,19 @@ async function run() {
       await searchInput.fill('');
       await page.waitForSelector('text=Hypernova Drift', { timeout: 2000 });
 
+      // Direct switching between review popovers without closing the previous one must switch cleanly in 1 click!
+      await page.getByTestId('review-toggle-1001').click();
+      await page.getByRole('dialog', { name: lang === 'en' ? 'Reviews for Hypernova Drift' : 'Hypernova Drift 的评论' }).waitFor({ state: 'visible', timeout: 5000 });
+      await page.getByTestId('review-toggle-1002').click();
+      await page.waitForTimeout(150);
+      await page.getByRole('dialog', { name: lang === 'en' ? 'Reviews for Velvet Midnight' : 'Velvet Midnight 的评论' }).waitFor({ state: 'visible', timeout: 5000 });
+      await page.getByTestId('review-toggle-1003').click();
+      await page.waitForTimeout(150);
+      await page.getByRole('dialog', { name: lang === 'en' ? 'Reviews for Chromatic Overclock' : 'Chromatic Overclock 的评论' }).waitFor({ state: 'visible', timeout: 5000 });
+      await assertLayoutAndA11y(page, `${lang}@review-popover-switched`);
+      await page.keyboard.press('Escape');
+      await page.getByRole('dialog', { name: lang === 'en' ? 'Reviews for Chromatic Overclock' : 'Chromatic Overclock 的评论' }).waitFor({ state: 'hidden', timeout: 5000 });
+
       // Expand reviews via global switch and verify review content & zero overflow
       const reviewSwitch = page.getByTestId('expand-all-reviews-switch');
       await reviewSwitch.click();
@@ -645,9 +658,48 @@ async function run() {
       await assertLayoutAndA11y(page, 'zh-CN@auth-onboarding-680');
       await page.setViewportSize({ width: 1280, height: 800 });
 
-      // Test wrong password inline feedback
+      // Test typing into password field: verify stylesheet hides Edge native ::-ms-reveal and single toggle keeps focus
       await page.fill('#auth-username', 'NovaChart');
-      await page.fill('#auth-password', 'wrong');
+      await page.click('#auth-password');
+      await page.keyboard.type('wrong', { delay: 10 });
+      const hasMsRevealRule = await page.evaluate(() => {
+        const inspect = (rules) => {
+          for (const r of rules) {
+            const text = r.cssText || '';
+            if (text.includes('::-ms-reveal') && text.includes('display: none')) return true;
+            if (r.cssRules && inspect(r.cssRules)) return true;
+          }
+          return false;
+        };
+        for (const sheet of Array.from(document.styleSheets)) {
+          try {
+            if (inspect(sheet.cssRules)) return true;
+          } catch {}
+        }
+        return false;
+      });
+      if (!hasMsRevealRule) {
+        throw new Error('[zh-CN@auth-onboarding] missing CSS rule hiding Edge native ::-ms-reveal');
+      }
+      if (screenshotDir) {
+        await page.screenshot({
+          path: path.join(screenshotDir, 'auth-password-typed-zh-CN.png'),
+          fullPage: false,
+        });
+      }
+      await page.getByTestId('auth-password-toggle').click();
+      const afterReveal = await page.evaluate(() => ({
+        type: document.getElementById('auth-password')?.getAttribute('type'),
+        activeId: document.activeElement?.id,
+      }));
+      if (afterReveal.type !== 'text' || afterReveal.activeId !== 'auth-password') {
+        throw new Error(`[zh-CN@auth-onboarding] unexpected password reveal state: ${JSON.stringify(afterReveal)}`);
+      }
+      await page.getByTestId('auth-password-toggle').click();
+      const maskedType = await page.locator('#auth-password').getAttribute('type');
+      if (maskedType !== 'password') {
+        throw new Error(`[zh-CN@auth-onboarding] expected password toggle to restore input to password, got ${maskedType}`);
+      }
       await page.getByTestId('auth-submit-btn').click();
       await page.waitForSelector('text=用户名或密码不正确', { timeout: 5000 });
 

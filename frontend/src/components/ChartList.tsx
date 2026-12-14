@@ -4,6 +4,7 @@ import type { ChartItem } from '../lib/chartModel';
 import { useT } from '../stores/appStore';
 import { useCatalogStore } from '../stores/catalogStore';
 import { useFilterStore, type PageSizeOption } from '../stores/filterStore';
+import { useSessionStore } from '../stores/sessionStore';
 import { ChartCard } from './ChartCard';
 import { ChoiceSelect, type ChoiceOption } from './ChoiceSelect';
 import styles from './ChartList.module.css';
@@ -68,6 +69,7 @@ export const ChartList: React.FC<ChartListProps> = ({ charts }) => {
   ];
 
   const goToPage = (target: number) => {
+    useSessionStore.getState().setOpenReviewSongId(null);
     const clamped = Math.max(1, Math.min(totalPages, target));
     setPage(clamped);
     resultsStartRef.current?.scrollIntoView({ behavior: 'auto', block: 'start' });

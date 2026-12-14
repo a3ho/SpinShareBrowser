@@ -37,6 +37,12 @@
     color: inherit;
   }
 
+  /* Disable Edge / WebView2 built-in password reveal & clear icons so custom controls never duplicate. */
+  input::-ms-reveal,
+  input::-ms-clear {
+    display: none;
+  }
+
   button {
     cursor: pointer;
     background: none;
