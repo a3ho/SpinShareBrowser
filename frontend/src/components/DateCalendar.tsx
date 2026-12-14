@@ -202,7 +202,7 @@ export const DateCalendar: React.FC<DateCalendarProps> = ({
             <div className={styles.selectGroup}>
               <select
                 className={styles.nativeSelect}
-                aria-label="Year"
+                aria-label={t('filters.year')}
                 value={viewYear}
                 onChange={(e) => setViewYear(Number(e.target.value))}
               >
@@ -214,7 +214,7 @@ export const DateCalendar: React.FC<DateCalendarProps> = ({
               </select>
               <select
                 className={styles.nativeSelect}
-                aria-label="Month"
+                aria-label={t('filters.month')}
                 value={viewMonth}
                 onChange={(e) => setViewMonth(Number(e.target.value))}
               >

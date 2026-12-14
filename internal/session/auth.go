@@ -275,8 +275,10 @@ func (s *Store) TryAutoRenew(ctx context.Context, force bool, observedEpoch uint
 	if err != nil {
 		if errors.Is(err, ErrInvalidCredentials) || errors.Is(err, ErrAccountDisabled) {
 			// User changed password or account status on website: wipe saved credentials
-			// immediately so we never hammer /login_check with stale secrets.
+			// and any stale session file immediately so we never hammer /login_check with
+			// stale secrets or reload an invalidated session after restart.
 			_ = os.Remove(filepath.Join(s.stateDir, CredentialsFileName))
+			_ = os.Remove(filepath.Join(s.stateDir, SessionFileName))
 			s.mu.Lock()
 			s.creds = nil
 			s.data = nil
@@ -348,7 +350,7 @@ func (s *Store) performDirectLogin(ctx context.Context, username, password strin
 			if req.Response != nil {
 				jar = mergeCookies(jar, req.Response.Cookies())
 			}
-			if !strings.EqualFold(req.URL.Host, originURL.Host) {
+			if !strings.EqualFold(req.URL.Scheme, originURL.Scheme) || !strings.EqualFold(req.URL.Host, originURL.Host) {
 				return http.ErrUseLastResponse
 			}
 			req.Header.Set("User-Agent", ua)
@@ -412,6 +414,7 @@ func (s *Store) performDirectLogin(ctx context.Context, username, password strin
 	form.Set("_username", username)
 	form.Set("_password", password)
 	form.Set("_csrf_token", csrf)
+	form.Set("_remember_me", "on")
 	form.Set("_submit", "Log in")
 
 	postCode, postFinalURL, postHTML, err := doStep(

@@ -37,7 +37,7 @@ const (
 	maxDownloadBytes    = 64 * 1024 * 1024
 	deterministicYear   = 2026
 	deterministicMonth  = 12
-	deterministicDay    = 14
+	deterministicDay    = 15
 )
 
 type gitRevision struct {

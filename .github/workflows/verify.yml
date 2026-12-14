@@ -87,6 +87,26 @@ jobs:
           npm run typecheck
           npm test
           npm run build
+      - name: Configure MinGW-w64 toolchain for Go race detector
+        shell: pwsh
+        run: |
+          $candidates = @('C:\msys64\ucrt64\bin', 'C:\msys64\mingw64\bin')
+          $selected = $null
+          foreach ($dir in $candidates) {
+            $gcc = Join-Path $dir 'gcc.exe'
+            if (Test-Path $gcc) {
+              $syncLib = & $gcc --print-file-name=libsynchronization.a
+              if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($syncLib) -and (Test-Path $syncLib.Trim())) {
+                $selected = $dir
+                break
+              }
+            }
+          }
+          if (-not $selected) {
+            throw 'No MinGW-w64 toolchain with libsynchronization.a found for Go -race.'
+          }
+          Write-Output "Using MinGW-w64 from $selected"
+          $selected | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Go unit tests with race detector
         env:
           CGO_ENABLED: '1'

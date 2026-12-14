@@ -49,7 +49,7 @@ These invariants represent hard-won production requirements for SpinShare Browse
   - Coordinates with Inno Setup via a shared Windows mutex (`Local\SpinShareBrowserMaintenance-<sha256(LCMapStringEx-folded-state-dir)>`).
   - Checks active job count via `/v1/health`; if busy, returns exit code `10` so Setup shows Retry/Cancel — **never force-kills active downloads or installs**.
   - When idle, requests graceful shutdown and waits on the original process handle (`SYNCHRONIZE`, ≤5s).
-  - Uninstall cleanup removes **all** app-owned state files (including `config.json`, `runtime.json`, `charts-cache.json`, `session.dat`, `update-baseline.json`, and inode-verified `WebView2/` and `Temp/` directories) while preserving any unrecognized user files and installed game charts.
+  - Uninstall cleanup removes **all** app-owned state files (including `config.json`, `runtime.json`, `charts-cache.json`, `charts-meta.json`, `charts-data.json`, `session.dat`, `credentials.dat`, `update-baseline.json`, and inode-verified `WebView2/` and `Temp/` directories) while preserving any unrecognized user files and installed game charts.
 
 ## 6. UI, Accessibility & Bilingual Contracts
 

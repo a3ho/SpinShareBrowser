@@ -318,7 +318,8 @@ def main(argv=None):
             raise RuntimeError("Uninstall did not gracefully stop the packaged service.")
         if executable.exists() or installed_versions() or any((state / name).exists()
                 for name in ("config.json", "runtime.json", "charts-cache.json",
-                             "charts-meta.json", "charts-data.json", "session.dat", "update-baseline.json")):
+                             "charts-meta.json", "charts-data.json", "session.dat",
+                             "credentials.dat", "update-baseline.json")):
             raise RuntimeError("Uninstall left the registered app or recognized settings behind.")
         if (state / "user-note.txt").read_bytes() != b"unknown user data must remain":
             raise RuntimeError("Uninstall changed an unknown state file.")

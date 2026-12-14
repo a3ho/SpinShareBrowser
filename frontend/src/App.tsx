@@ -58,6 +58,15 @@ function isTextEditingElement(target: EventTarget | null): boolean {
   return false;
 }
 
+function isNativeKeyboardControl(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.tagName === 'SELECT') return true;
+  if (target.closest('select, [role="grid"], [role="slider"], [role="tab"]')) {
+    return true;
+  }
+  return false;
+}
+
 export function App() {
   const t = useT();
   const locale = useAppStore((s) => s.locale);
@@ -285,6 +294,7 @@ export function App() {
   useEffect(() => {
     const clearResidualControlFocus = (target: EventTarget | null) => {
       if (isTextEditingElement(target)) return;
+      if (target instanceof HTMLElement && target.closest('select')) return;
       window.setTimeout(() => {
         const active = document.activeElement;
         if (
@@ -292,6 +302,7 @@ export function App() {
           active !== document.body &&
           active !== document.documentElement &&
           !isTextEditingElement(active) &&
+          active.tagName !== 'SELECT' &&
           !active.closest('[role="listbox"]')
         ) {
           active.blur();
@@ -306,30 +317,32 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (modalOpenRef.current) return;
       if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
-      // Only yield keyboard control when the user is actively typing in a text field.
-      if (isTextEditingElement(e.target) || isTextEditingElement(document.activeElement)) return;
+      // Yield keyboard control while typing or actively operating native select/grid/slider/tab controls.
+      if (
+        isTextEditingElement(e.target) ||
+        isTextEditingElement(document.activeElement) ||
+        isNativeKeyboardControl(e.target) ||
+        isNativeKeyboardControl(document.activeElement)
+      ) {
+        return;
+      }
       if (document.querySelector('[role="listbox"][data-state="open"]')) return;
 
       const player = usePlayerStore.getState();
       const hasActiveTrack = Boolean(player.track && player.status !== 'idle' && player.status !== 'error');
+      if (!hasActiveTrack) return;
 
       if (e.code === 'Space') {
-        if (hasActiveTrack) {
-          e.preventDefault();
-          e.stopPropagation();
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) {
           player.togglePlayPause(true);
-        } else if (
-          document.activeElement instanceof HTMLElement &&
-          document.activeElement !== document.body &&
-          document.activeElement !== document.documentElement
-        ) {
-          document.activeElement.blur();
         }
-      } else if (e.code === 'ArrowLeft' && hasActiveTrack) {
+      } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
         e.stopPropagation();
         player.seekRelative(-5);
-      } else if (e.code === 'ArrowRight' && hasActiveTrack) {
+      } else if (e.code === 'ArrowRight') {
         e.preventDefault();
         e.stopPropagation();
         player.seekRelative(5);

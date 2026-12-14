@@ -529,7 +529,7 @@ func (s *Store) doRequestOnce(ctx context.Context, method, pathOrURL, contentTyp
 		if req.Response != nil {
 			rotated = append(rotated, req.Response.Cookies()...)
 		}
-		if !strings.EqualFold(req.URL.Host, originURL.Host) {
+		if !strings.EqualFold(req.URL.Scheme, originURL.Scheme) || !strings.EqualFold(req.URL.Host, originURL.Host) {
 			return http.ErrUseLastResponse
 		}
 		req.Header.Set("User-Agent", snapshot.Identity.UserAgent)

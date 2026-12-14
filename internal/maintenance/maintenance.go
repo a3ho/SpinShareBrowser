@@ -39,7 +39,7 @@ const (
 )
 
 var (
-	reStateTempName = regexp.MustCompile(`^\.spinshare-(?:(config\.json|runtime\.json|browser\.html|charts-cache\.json|charts-meta\.json|charts-data\.json|session\.dat|update-baseline\.json)-)?[a-f0-9_]{8}\.tmp$`)
+	reStateTempName = regexp.MustCompile(`^\.spinshare-(?:(config\.json|runtime\.json|browser\.html|charts-cache\.json|charts-meta\.json|charts-data\.json|session\.dat|credentials\.dat|update-baseline\.json)-)?[a-f0-9_]{8}\.tmp$`)
 	reGameTempOrZip = regexp.MustCompile(`(?i)(?:spinshare_[a-f0-9]{1,64}|spinshare-download-[0-9]+)(?:-[a-f0-9]{32})?\.zip|\.spinshare-(?:stage|rollback|download)-[^/\\]+\.tmp$`)
 )
 

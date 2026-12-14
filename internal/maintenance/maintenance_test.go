@@ -1,10 +1,14 @@
 package maintenance
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a3ho/SpinShareBrowser/internal/autoupdate"
 	"github.com/a3ho/SpinShareBrowser/internal/catalog"
@@ -33,13 +37,24 @@ func TestCleanupRemovesAllAppStateIncludingSessionAndBaselineWhilePreservingUser
 	_ = fsguard.AtomicWriteFile(filepath.Join(stateDir, catalog.DataFileName), []byte("[]\n"), cfgStore.TempDir())
 	_ = catStore.Load()
 
-	// session.dat (DPAPI)
-	sessStore := session.NewStore(stateDir, cfgStore.TempDir(), session.StoreOptions{})
-	if err := sessStore.Save(session.Data{
-		SchemaVersion: 1,
-		Identity:      session.Identity{UserID: 1, Username: "User", UserAgent: "SpinShareBrowser/3.0.0", ConnectedAt: "2026-12-14T00:00:00Z"},
-		Cookies:       []session.Cookie{{Name: "PHPSESSID", Value: "tok", Domain: "spinsha.re", Path: "/"}},
-	}); err != nil {
+	// session.dat & credentials.dat (DPAPI) via real LoginWithCredentials flow
+	loginSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login":
+			_, _ = w.Write([]byte(`<html><form action="/login_check" method="post"><input name="_username"/><input name="_password"/><input type="hidden" name="_csrf_token" value="tok"/></form></html>`))
+		case "/login_check":
+			http.SetCookie(w, &http.Cookie{Name: "REMEMBERME", Value: "rem-1", Domain: "spinsha.re", Path: "/", Expires: time.Now().Add(7 * 24 * time.Hour)})
+			http.SetCookie(w, &http.Cookie{Name: "PHPSESSID", Value: "sid-1", Domain: "spinsha.re", Path: "/"})
+			http.Redirect(w, r, "/", http.StatusFound)
+		case "/":
+			_, _ = w.Write([]byte(`<html><aside><nav><a href="/user/1">User</a></nav></aside></html>`))
+		case "/api/user/1":
+			_, _ = w.Write([]byte(`{"status":200,"data":{"id":1,"username":"User"}}`))
+		}
+	}))
+	defer loginSrv.Close()
+	sessStore := session.NewStore(stateDir, cfgStore.TempDir(), session.StoreOptions{Origin: loginSrv.URL})
+	if _, err := sessStore.LoginWithCredentials(context.Background(), "User", "secret-pass", true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -82,6 +97,7 @@ func TestCleanupRemovesAllAppStateIncludingSessionAndBaselineWhilePreservingUser
 		catalog.MetaFileName,
 		catalog.DataFileName,
 		session.SessionFileName,
+		session.CredentialsFileName,
 		autoupdate.BaselineFileName,
 		"WebView2",
 		"Temp",

@@ -109,6 +109,8 @@ export const en = {
   'filters.chooseEndDate': 'Choose end date',
   'filters.prevMonth': 'Previous month',
   'filters.nextMonth': 'Next month',
+  'filters.year': 'Year',
+  'filters.month': 'Month',
   'filters.today': 'Today',
   'filters.clearDate': 'Clear date',
   'filters.apply': 'Apply',

@@ -111,6 +111,8 @@ export const zhCN: Record<MessageKey, string> = {
   'filters.chooseEndDate': '选择结束日期',
   'filters.prevMonth': '上一月',
   'filters.nextMonth': '下一月',
+  'filters.year': '年份',
+  'filters.month': '月份',
   'filters.today': '今天',
   'filters.clearDate': '清空日期',
   'filters.apply': '应用',

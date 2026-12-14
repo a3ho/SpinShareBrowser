@@ -355,7 +355,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         await notificationsInFlight;
         return;
       }
-      const silent = Boolean(opts?.silent) || get().notificationsFetchedAt > 0;
+      const silent = opts?.silent ?? get().notificationsFetchedAt > 0;
       const prevFetchedAt = get().notificationsFetchedAt;
       const prevUnread = get().unreadCount;
       if (!silent) {

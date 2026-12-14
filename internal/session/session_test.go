@@ -311,11 +311,81 @@ func TestDirectLoginAutoRenewReplayAndPasswordChangeSafety(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(stateDir, CredentialsFileName)); !os.IsNotExist(err) {
 		t.Fatalf("expected credentials.dat to be wiped on password mismatch, stat err=%v", err)
 	}
+	if _, err := os.Stat(filepath.Join(stateDir, SessionFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected session.dat to be wiped on password mismatch, stat err=%v", err)
+	}
 
-	// 5. Captcha introduced on /login -> returns ErrWebLoginRequired for fallback web login.
+	// 5. Proactive renew password mismatch also wipes both credentials.dat and session.dat on disk.
+	validPassword = "secret-pass-2"
+	activeToken = "remember-v4"
+	if _, err := store.LoginWithCredentials(context.Background(), "alice", validPassword, true); err != nil {
+		t.Fatalf("re-login failed: %v", err)
+	}
+	validPassword = "changed-again"
+	if store.TryAutoRenew(context.Background(), true, store.renewEpoch) {
+		t.Fatal("expected proactive renew to fail after password change")
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, CredentialsFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected proactive renew to wipe credentials.dat, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, SessionFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected proactive renew to wipe session.dat, stat err=%v", err)
+	}
+
+	// 6. Captcha introduced on /login -> returns ErrWebLoginRequired for fallback web login.
 	captchaMode = true
 	if _, err := store.LoginWithCredentials(context.Background(), "alice", validPassword, false); err != ErrWebLoginRequired {
 		t.Fatalf("expected ErrWebLoginRequired when captcha appears, got %v", err)
+	}
+}
+
+func TestRedirectBlocksSchemeDowngrade(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "State")
+	tempDir := filepath.Join(stateDir, "Temp")
+	_ = os.MkdirAll(stateDir, 0o700)
+	if _, err := fsguard.EnsureOwnerMarker(tempDir, "temp"); err != nil {
+		t.Fatal(err)
+	}
+
+	var downgradeTarget string
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/downgrade" {
+			http.Redirect(w, r, downgradeTarget, http.StatusTemporaryRedirect)
+			return
+		}
+		if r.URL.Path == "/login" {
+			http.Redirect(w, r, downgradeTarget, http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer tlsSrv.Close()
+	// Same host:port but downgraded scheme http:// instead of https://
+	downgradeTarget = "http://" + tlsSrv.Listener.Addr().String() + "/leaked"
+
+	store := NewStore(stateDir, tempDir, StoreOptions{
+		Origin:     tlsSrv.URL,
+		HTTPClient: tlsSrv.Client(),
+	})
+	if err := store.Save(Data{
+		SchemaVersion: 1,
+		Identity:      Identity{UserID: 7, Username: "Bob", UserAgent: "SpinShareBrowser/3.0.0", ConnectedAt: "2026-12-15T00:00:00Z"},
+		Cookies:       []Cookie{{Name: "PHPSESSID", Value: "secret-sid", Domain: "spinsha.re", Path: "/"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, finalURL, _, err := store.DoRequest(context.Background(), http.MethodGet, "/downgrade", "", nil, 5*time.Second)
+	if err != nil {
+		t.Fatalf("DoRequest returned unexpected error on blocked downgrade: %v", err)
+	}
+	if code != http.StatusTemporaryRedirect || finalURL.Scheme != "https" {
+		t.Fatalf("expected blocked 307 staying on https, got code=%d url=%v", code, finalURL)
+	}
+
+	// Direct login must also refuse scheme downgrade on /login redirect instead of following http://.
+	if _, err := store.LoginWithCredentials(context.Background(), "bob", "pw", false); err != ErrWebLoginRequired {
+		t.Fatalf("expected ErrWebLoginRequired when /login attempts scheme downgrade, got %v", err)
 	}
 }
 

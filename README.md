@@ -12,7 +12,7 @@ Screenshots show the current interface with isolated example data.
 
 - Rebuilt as a lightweight, fast native Windows app with no `.NET Framework` requirement and a much smaller download.
 - Seamlessly upgrades existing `2.x` installations while keeping your settings and locally installed charts intact.
-- Preserves the complete browsing, preview, install, auto-update, playlist, review, profile, notification, and chart upload experience.
+- Adds focused in-app SpinShare sign-in with optional stay-signed-in auto-renewal, proactive notification badges, smooth stepless player sliders, and distraction-free global keyboard controls.
 
 [Read the changelog](CHANGELOG.md)
 
@@ -24,9 +24,9 @@ Screenshots show the current interface with isolated example data.
 - Search filtered charts by title, subtitle, artist, or charter / uploader.
 - Combine multiple tag filters with live result counts and quick tag clicks on any card.
 - Filter by local installation status (all, installed, local files differ, or not installed) and sort by upload date, rating, views, downloads, or title.
-- Preview full chart songs in one global top-bar player with volume control and keyboard shortcuts.
+- Preview full chart songs in one global top-bar player with stepless volume and seek sliders, volume memory, and global keyboard shortcuts.
 - Install, reinstall, auto-update unmodified charts, and remove verified local charts directly from the app.
-- Optional SpinShare sign-in for managing playlists, one-click playlist sync to the game, reading and posting reviews, checking notifications, viewing user profiles, and uploading or deleting your own charts.
+- Optional in-app SpinShare sign-in with stay-signed-in support for managing playlists, one-click playlist sync to the game, reading and posting reviews, proactive unread notifications, viewing user profiles, and uploading or deleting your own charts.
 - Synchronized English and Simplified Chinese interface.
 
 ## Install
@@ -81,11 +81,11 @@ To update SpinShare Browser, run the latest installer. If downloads or installat
 
 ### SpinShare account, playlists, profiles, and uploads
 
-Sign in from **Settings** to unlock account features inside a dedicated sign-in window (two-factor authentication supported). Your session is stored encrypted on this PC only, and browsing or installing works without signing in.
+Sign in on first launch (or choose **Not now** and sign in later from the top bar, reviews, or **Settings**) to unlock account features directly inside the app. Enable **Keep me signed in** to stay signed in automatically across restarts, or fall back to the web sign-in window when needed. Credentials and session data are stored encrypted on this PC only and removed on sign-out or uninstall; browsing and installing work without signing in.
 
 - **Playlists**: save charts to playlists from any card, view a playlist in a floating chart browser without losing your current filters, or sync missing charts in a playlist to the game in one click.
 - **User profiles**: select any charter name or review author to browse their charts, playlists, reviews, and SpinPlays.
-- **Notifications & uploads**: check unread notifications from the top bar, upload `.zip` chart backups, and manage your own charts.
+- **Notifications & uploads**: see unread notification counts automatically in the top bar, upload `.zip` chart backups, and manage your own charts.
 
 ### Background running and settings
 
@@ -95,7 +95,7 @@ When closing the window, choose whether to quit or minimize to the system tray. 
 
 ## Upgrade and uninstall
 
-Running Setup over an existing installation updates SpinShare Browser in place while keeping your settings and locally installed charts untouched. Uninstall through **Windows Settings → Apps** or **Control Panel → Programs and Features**. Uninstalling removes the app, its settings, and its cache while keeping your charts and the shared WebView2 Runtime.
+Running Setup over an existing installation updates SpinShare Browser in place while keeping your settings and locally installed charts untouched. Uninstall through **Windows Settings → Apps** or **Control Panel → Programs and Features**. Uninstalling removes the app, its settings, cache, and local session data while keeping your charts and the shared WebView2 Runtime.
 
 The default installation folder is `%LOCALAPPDATA%\Programs\SpinShareBrowser`; settings and embedded browser data live in `%LOCALAPPDATA%\SpinShareBrowser`. Charts remain in your selected game folder.
 
