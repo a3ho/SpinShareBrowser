@@ -25,12 +25,37 @@ const (
 	fileListDirectory         = 0x00000001
 	moveFileReplaceExisting   = 0x00000001
 	moveFileWriteThrough      = 0x00000008
+	fileIDInfoClass           = 18 // FILE_INFO_BY_HANDLE_CLASS.FileIdInfo
 )
 
+type winFileIDInfo struct {
+	VolumeSerialNumber uint64
+	FileID             [16]byte
+}
+
 var (
-	modKernel32   = windows.NewLazySystemDLL("kernel32.dll")
-	procMoveFileW = modKernel32.NewProc("MoveFileExW")
+	modKernel32                      = windows.NewLazySystemDLL("kernel32.dll")
+	procMoveFileW                    = modKernel32.NewProc("MoveFileExW")
+	procGetFileInformationByHandleEx = modKernel32.NewProc("GetFileInformationByHandleEx")
 )
+
+// volumeSerial64 returns the full 64-bit NTFS/ReFS VolumeSerialNumber via FileIdInfo
+// (matching Python 3.12's os.stat().st_dev so v2.4.0 .spinshare-owner.json markers and
+// 5-tuple crash recovery journals interoperate identically), falling back to the 32-bit
+// ByHandleFileInformation.VolumeSerialNumber on filesystems without FileIdInfo support.
+func volumeSerial64(h windows.Handle, fallback uint32) uint64 {
+	var fid winFileIDInfo
+	r, _, _ := procGetFileInformationByHandleEx.Call(
+		uintptr(h),
+		fileIDInfoClass,
+		uintptr(unsafe.Pointer(&fid)),
+		unsafe.Sizeof(fid),
+	)
+	if r != 0 && fid.VolumeSerialNumber != 0 {
+		return fid.VolumeSerialNumber
+	}
+	return uint64(fallback)
+}
 
 // ValidateDirectorySyntax performs strict pre-normalization syntax checks on a Windows directory path.
 // Rejects relative paths, UNC paths, device paths (\\?\ and \\.\), drive roots (C:\),
@@ -95,7 +120,7 @@ func ValidateDirectory(raw string) error {
 	}
 	ancestors := ancestorChain(clean)
 	for _, anc := range ancestors {
-		info, err := statNoFollow(anc)
+		info, _, err := statNoFollow(anc)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				break
@@ -130,10 +155,10 @@ func ancestorChain(clean string) []string {
 	return chain
 }
 
-func statNoFollow(path string) (windows.ByHandleFileInformation, error) {
+func statNoFollow(path string) (windows.ByHandleFileInformation, uint64, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return windows.ByHandleFileInformation{}, err
+		return windows.ByHandleFileInformation{}, 0, err
 	}
 	h, err := windows.CreateFile(
 		p,
@@ -146,21 +171,21 @@ func statNoFollow(path string) (windows.ByHandleFileInformation, error) {
 	)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
-			return windows.ByHandleFileInformation{}, os.ErrNotExist
+			return windows.ByHandleFileInformation{}, 0, os.ErrNotExist
 		}
-		return windows.ByHandleFileInformation{}, err
+		return windows.ByHandleFileInformation{}, 0, err
 	}
 	defer windows.CloseHandle(h)
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		return windows.ByHandleFileInformation{}, err
+		return windows.ByHandleFileInformation{}, 0, err
 	}
-	return info, nil
+	return info, volumeSerial64(h, info.VolumeSerialNumber), nil
 }
 
 // GetDirID returns the volume serial + file index pair of a verified non-reparse directory.
 func GetDirID(dir string) (DirID, error) {
-	info, err := statNoFollow(dir)
+	info, dev64, err := statNoFollow(dir)
 	if err != nil {
 		return DirID{}, err
 	}
@@ -171,7 +196,7 @@ func GetDirID(dir string) (DirID, error) {
 		return DirID{}, fmt.Errorf("%w: not a directory: %s", ErrUnsafePath, dir)
 	}
 	ino := (uint64(info.FileIndexHigh) << 32) | uint64(info.FileIndexLow)
-	return DirID{Dev: uint64(info.VolumeSerialNumber), Ino: ino}, nil
+	return DirID{Dev: dev64, Ino: ino}, nil
 }
 
 // DirGuard holds open Windows directory handles pinning every ancestor from the volume
@@ -344,8 +369,9 @@ func ComputeFileIdentity(path string) (FileIdentity, error) {
 		after.NumberOfLinks != 1 {
 		return FileIdentity{}, ErrFileChanged
 	}
+	dev64 := volumeSerial64(windows.Handle(f.Fd()), before.VolumeSerialNumber)
 	return FileIdentity{
-		Dev:     uint64(before.VolumeSerialNumber),
+		Dev:     dev64,
 		Ino:     (uint64(before.FileIndexHigh) << 32) | uint64(before.FileIndexLow),
 		Size:    size,
 		MtimeNS: before.LastWriteTime.Nanoseconds(),
@@ -408,7 +434,7 @@ func AtomicWriteFile(path string, data []byte, tempDir string) error {
 	defer guard.Close()
 
 	// Ensure existing target (if present) is a safe regular single-link file.
-	if info, err := statNoFollow(path); err == nil {
+	if info, _, err := statNoFollow(path); err == nil {
 		if (info.FileAttributes & fileAttributeReparsePoint) != 0 {
 			return fmt.Errorf("%w: %s", ErrReparsePoint, path)
 		}
@@ -516,7 +542,7 @@ func DeleteVerifiedFile(path string, expectedSize int64, expectedSHA256 string, 
 	if info.NumberOfLinks != 1 {
 		return fmt.Errorf("%w: %s", ErrHardLink, path)
 	}
-	dev := uint64(info.VolumeSerialNumber)
+	dev := volumeSerial64(h, info.VolumeSerialNumber)
 	ino := (uint64(info.FileIndexHigh) << 32) | uint64(info.FileIndexLow)
 	size := (int64(info.FileSizeHigh) << 32) | int64(info.FileSizeLow)
 	if dev != expectedDev || ino != expectedIno || size != expectedSize {
@@ -590,7 +616,7 @@ func DeleteVerifiedEmptyDir(path string, expectedDev, expectedIno uint64) error 
 	if (info.FileAttributes & fileAttributeDirectory) == 0 {
 		return fmt.Errorf("%w: expected directory: %s", ErrUnsafePath, path)
 	}
-	dev := uint64(info.VolumeSerialNumber)
+	dev := volumeSerial64(h, info.VolumeSerialNumber)
 	ino := (uint64(info.FileIndexHigh) << 32) | uint64(info.FileIndexLow)
 	if dev != expectedDev || ino != expectedIno {
 		return ErrFileChanged
@@ -601,14 +627,14 @@ func DeleteVerifiedEmptyDir(path string, expectedDev, expectedIno uint64) error 
 // CheckEntryNoFollow inspects path without following reparse points and returns
 // (isDir, isReparse, nlink, dev, ino, size, err).
 func InspectNoFollow(path string) (isDir, isReparse bool, nlink uint32, dev, ino uint64, size int64, err error) {
-	info, err := statNoFollow(path)
+	info, dev64, err := statNoFollow(path)
 	if err != nil {
 		return false, false, 0, 0, 0, 0, err
 	}
 	isDir = (info.FileAttributes & fileAttributeDirectory) != 0
 	isReparse = (info.FileAttributes & fileAttributeReparsePoint) != 0
 	nlink = info.NumberOfLinks
-	dev = uint64(info.VolumeSerialNumber)
+	dev = dev64
 	ino = (uint64(info.FileIndexHigh) << 32) | uint64(info.FileIndexLow)
 	size = (int64(info.FileSizeHigh) << 32) | int64(info.FileSizeLow)
 	return

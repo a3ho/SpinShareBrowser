@@ -330,7 +330,8 @@ func ReadOwnerMarker(dir, expectedComponent string) (DirID, error) {
 	if marker.SchemaVersion != 1 || marker.AppID != "SpinShareBrowser" || marker.Component != expectedComponent {
 		return DirID{}, fmt.Errorf("%w: owner marker metadata mismatch", ErrUnsafePath)
 	}
-	if marker.DirectoryID != dirID {
+	if marker.DirectoryID.Ino != dirID.Ino ||
+		(marker.DirectoryID.Dev != dirID.Dev && marker.DirectoryID.Dev != uint64(uint32(dirID.Dev))) {
 		return DirID{}, fmt.Errorf("%w: owner marker directoryId mismatch", ErrUnsafePath)
 	}
 	return dirID, nil

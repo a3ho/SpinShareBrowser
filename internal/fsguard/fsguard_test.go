@@ -120,4 +120,18 @@ func TestOwnerMarkerRoundTrip(t *testing.T) {
 	if _, err := ReadOwnerMarker(sub, "webview2"); !errors.Is(err, ErrUnsafePath) {
 		t.Fatalf("expected mismatch error for wrong component, got %v", err)
 	}
+	// Verify backwards compatibility when marker stores the low 32-bit volume serial.
+	low32Marker := OwnerMarker{
+		SchemaVersion: 1,
+		AppID:         "SpinShareBrowser",
+		Component:     "temp",
+		DirectoryID:   DirID{Dev: uint64(uint32(id1.Dev)), Ino: id1.Ino},
+	}
+	raw, _ := MarshalCompactJSON(low32Marker)
+	if err := AtomicWriteFile(filepath.Join(sub, OwnerMarkerName), raw, ""); err != nil {
+		t.Fatalf("write low32 marker: %v", err)
+	}
+	if _, err := ReadOwnerMarker(sub, "temp"); err != nil {
+		t.Fatalf("ReadOwnerMarker must accept low-32 volume serial compatibility: %v", err)
+	}
 }

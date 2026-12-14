@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -16,6 +17,9 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/a3ho/SpinShareBrowser/internal/autoupdate"
 	"github.com/a3ho/SpinShareBrowser/internal/catalog"
@@ -51,6 +55,18 @@ type RunOptions struct {
 	IconPNG    []byte
 }
 
+func showStartupError(noBrowser bool, detail string) {
+	if noBrowser {
+		fmt.Fprintf(os.Stderr, "SpinShare Browser startup error: %s\n", detail)
+		return
+	}
+	u32 := windows.NewLazySystemDLL("user32.dll")
+	msgBox := u32.NewProc("MessageBoxW")
+	titlePtr, _ := windows.UTF16PtrFromString("SpinShare Browser")
+	bodyPtr, _ := windows.UTF16PtrFromString("SpinShare Browser failed to start.\n\n" + detail)
+	_, _, _ = msgBox.Call(0, uintptr(unsafe.Pointer(bodyPtr)), uintptr(unsafe.Pointer(titlePtr)), 0x10) // MB_ICONERROR
+}
+
 // Run boots SpinShare Browser with single-instance coordination, maintenance control server,
 // optional headless mode (--no-browser), or full Wails v3 desktop host + system tray.
 func Run(opts RunOptions) int {
@@ -59,17 +75,20 @@ func Run(opts RunOptions) int {
 		var err error
 		stateDir, err = winutil.DefaultStateDir()
 		if err != nil {
+			showStartupError(opts.NoBrowser, "Could not locate local app data folder: "+err.Error())
 			return 1
 		}
 	}
 	cleanState, err := fsguard.ValidateDirectorySyntax(stateDir)
 	if err != nil {
+		showStartupError(opts.NoBrowser, "Invalid state directory: "+err.Error())
 		return 1
 	}
 
 	// Single-instance & maintenance gate handshake (10s retry window, matching v2.4.0 launch contract).
 	gateName, err := winutil.MaintenanceGateName(cleanState)
 	if err != nil {
+		showStartupError(opts.NoBrowser, "Could not compute maintenance lock: "+err.Error())
 		return 1
 	}
 	instanceName := winutil.InstanceMutexName(cleanState)
@@ -93,6 +112,7 @@ func Run(opts RunOptions) int {
 			}
 		}
 		if time.Now().After(deadline) {
+			showStartupError(opts.NoBrowser, "Another instance or installer operation is holding the application lock.")
 			return 1
 		}
 		time.Sleep(150 * time.Millisecond)
@@ -114,12 +134,14 @@ func Run(opts RunOptions) int {
 
 	cfgStore, err := config.NewStore(cleanState, installDir, "")
 	if err != nil {
+		showStartupError(opts.NoBrowser, "Failed to initialize settings store: "+err.Error())
 		return 1
 	}
 
 	// Ensure WebView2 directory has valid .spinshare-owner.json before WebView2 initializes.
 	wv2Root := filepath.Join(cleanState, "WebView2")
 	if _, err := fsguard.EnsureOwnerMarker(wv2Root, "webview2"); err != nil {
+		showStartupError(opts.NoBrowser, "Failed to verify WebView2 data folder: "+err.Error())
 		return 1
 	}
 	wv2Profile := filepath.Join(wv2Root, "profile")
@@ -699,6 +721,7 @@ func Run(opts RunOptions) int {
 	releaseGate()
 
 	if err := wailsApp.Run(); err != nil {
+		showStartupError(opts.NoBrowser, "Desktop window host failed: "+err.Error())
 		return 1
 	}
 	return 0
