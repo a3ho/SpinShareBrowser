@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import {
   FIRST_UPLOAD_DATE,
@@ -38,13 +38,10 @@ export const DateCalendar: React.FC<DateCalendarProps> = ({
   const [viewYear, setViewYear] = useState(() => Number(initialYMD.slice(0, 4)));
   const [viewMonth, setViewMonth] = useState(() => Number(initialYMD.slice(5, 7)) - 1);
   const [focusedYMD, setFocusedYMD] = useState(initialYMD);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const interactedOutsideRef = useRef(false);
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (next) {
-      interactedOutsideRef.current = false;
       const target = isValidYMD(value) ? value : todayYMD;
       setViewYear(Number(target.slice(0, 4)));
       setViewMonth(Number(target.slice(5, 7)) - 1);
@@ -149,7 +146,6 @@ export const DateCalendar: React.FC<DateCalendarProps> = ({
         e.preventDefault();
         onChange(ymd);
         setOpen(false);
-        triggerRef.current?.focus({ preventScroll: true });
         break;
     }
   };
@@ -165,7 +161,6 @@ export const DateCalendar: React.FC<DateCalendarProps> = ({
     <Popover.Root open={open} onOpenChange={handleOpenChange}>
       <Popover.Trigger asChild>
         <button
-          ref={triggerRef}
           type="button"
           className={styles.trigger}
           aria-label={label}
@@ -180,17 +175,8 @@ export const DateCalendar: React.FC<DateCalendarProps> = ({
           align="start"
           sideOffset={8}
           className={styles.popover}
-          onInteractOutside={() => {
-            interactedOutsideRef.current = true;
-          }}
-          onCloseAutoFocus={(e) => {
-            e.preventDefault();
-            const outside = interactedOutsideRef.current;
-            interactedOutsideRef.current = false;
-            if (!outside) {
-              triggerRef.current?.focus({ preventScroll: true });
-            }
-          }}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
         >
           <div className={styles.header}>
             <span className={styles.heading}>{label}</span>

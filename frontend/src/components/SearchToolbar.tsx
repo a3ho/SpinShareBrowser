@@ -155,7 +155,13 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
         </button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content side="bottom" align="end" sideOffset={8} className={styles.tagPopover}>
+        <Popover.Content
+          side="bottom"
+          align="end"
+          sideOffset={8}
+          className={styles.tagPopover}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
           <input
             type="text"
             className={styles.tagSearchInput}

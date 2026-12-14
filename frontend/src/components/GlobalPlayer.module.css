@@ -68,7 +68,6 @@
   }
 
   .coverBtn:hover .coverOverlay,
-  .coverBtn:focus-visible .coverOverlay,
   .shortcutPulse .coverOverlay,
   .player[data-status='loading'] .coverOverlay {
     opacity: 1;
@@ -231,9 +230,7 @@
   }
 
   .progressHit:hover .progressThumb,
-  .progressHit:focus-visible .progressThumb,
-  .volumeHit:hover .volumeThumb,
-  .volumeHit:focus-visible .volumeThumb {
+  .volumeHit:hover .volumeThumb {
     transform: translate(-50%, -50%) scale(1.12);
   }
 
@@ -258,8 +255,7 @@
       background var(--motion-feedback) var(--ease-standard);
   }
 
-  .volumeBtn:hover,
-  .volumeBtn:focus-visible {
+  .volumeBtn:hover {
     color: var(--text);
     background: var(--surface-hover);
   }

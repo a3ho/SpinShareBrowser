@@ -403,7 +403,14 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
                       </button>
                     </Popover.Trigger>
                     <Popover.Portal>
-                      <Popover.Content side="bottom" align="end" sideOffset={6} className={styles.allTagsPopover}>
+                      <Popover.Content
+                        side="bottom"
+                        align="end"
+                        sideOffset={6}
+                        className={styles.allTagsPopover}
+                        onOpenAutoFocus={(e) => e.preventDefault()}
+                        onCloseAutoFocus={(e) => e.preventDefault()}
+                      >
                         {chart.tags.map((tag, idx) => {
                           const key = chart.tagKeys[idx];
                           const active = selectedTags.includes(key);

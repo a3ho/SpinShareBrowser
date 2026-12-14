@@ -19,12 +19,21 @@
 
   .badge {
     position: absolute;
-    top: 6px;
-    right: 6px;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
+    top: -4px;
+    right: -5px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
     background: var(--pink);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 16px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    box-shadow: 0 0 0 2px var(--sidebar);
+    pointer-events: none;
   }
 
   .popover {
@@ -45,6 +54,33 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
+  }
+
+  .headerActions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .refreshBtn {
+    width: 26px;
+    height: 26px;
+    border-radius: var(--radius-chip);
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .refreshBtn:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+
+  .refreshBtn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 
   .title {

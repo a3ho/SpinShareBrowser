@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { sanitizeCoverURL } from '../lib/chartModel';
-import { IconBell, IconClose } from '../lib/icons';
+import { IconBell, IconClose, IconRefresh } from '../lib/icons';
 import { extractUpstreamErrorCode, handleUpstreamError } from '../lib/upstreamErrors';
 import { useAppStore, useT } from '../stores/appStore';
 import { useCatalogStore } from '../stores/catalogStore';
@@ -20,25 +20,36 @@ export const NotificationsPopover: React.FC = () => {
   const unreadCount = useSessionStore((s) => s.unreadCount);
   const loading = useSessionStore((s) => s.notificationsLoading);
   const error = useSessionStore((s) => s.notificationsError);
+  const fetchedAt = useSessionStore((s) => s.notificationsFetchedAt);
   const loadNotifications = useSessionStore((s) => s.loadNotifications);
   const clearNotification = useSessionStore((s) => s.clearNotification);
   const clearAllNotifications = useSessionStore((s) => s.clearAllNotifications);
 
   const [open, setOpen] = useState(false);
 
+  const refreshNow = (silent: boolean) => {
+    void loadNotifications({ silent, notifyOnIncrease: false }).then(() => {
+      const err = useSessionStore.getState().notificationsError;
+      if (err && extractUpstreamErrorCode(err) === 'session_expired') {
+        setOpen(false);
+        handleUpstreamError(err, locale, 'notifications.error');
+      }
+    });
+  };
+
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (next) {
-      // Explicit user-open only (never background-polled!).
-      void loadNotifications().then(() => {
-        const err = useSessionStore.getState().notificationsError;
-        if (err && extractUpstreamErrorCode(err) === 'session_expired') {
-          setOpen(false);
-          handleUpstreamError(err, locale, 'notifications.error');
-        }
-      });
+      const stale = fetchedAt === 0 || Date.now() - fetchedAt > 15000;
+      if (stale) {
+        refreshNow(fetchedAt > 0);
+      }
     }
   };
+
+  const bellAria =
+    unreadCount > 0 ? t('nav.notificationsUnread', { count: unreadCount }) : t('nav.notifications');
+  const badgeText = unreadCount > 99 ? '99+' : String(unreadCount);
 
   return (
     <Popover.Root open={open} onOpenChange={handleOpenChange}>
@@ -46,31 +57,53 @@ export const NotificationsPopover: React.FC = () => {
         <button
           type="button"
           className={styles.bellBtn}
-          aria-label={t('nav.notifications')}
+          aria-label={bellAria}
           data-testid="notifications-open"
         >
           <IconBell size={16} />
-          {unreadCount > 0 && <span className={styles.badge} aria-hidden="true" />}
+          {unreadCount > 0 && (
+            <span className={styles.badge} aria-hidden="true" data-testid="notifications-badge">
+              {badgeText}
+            </span>
+          )}
         </button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content side="bottom" align="end" sideOffset={8} className={styles.popover}>
+        <Popover.Content
+          side="bottom"
+          align="end"
+          sideOffset={8}
+          className={styles.popover}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
           <div className={styles.header}>
             <h3 className={styles.title}>{t('notifications.title')}</h3>
-            {notifications.length > 0 && (
+            <div className={styles.headerActions}>
               <button
                 type="button"
-                className={styles.clearAllBtn}
-                onClick={() =>
-                  void clearAllNotifications().catch((err: unknown) => {
-                    if (extractUpstreamErrorCode(err) === 'session_expired') setOpen(false);
-                    handleUpstreamError(err, locale, 'notifications.error');
-                  })
-                }
+                className={styles.refreshBtn}
+                aria-label={t('notifications.refresh')}
+                disabled={loading}
+                onClick={() => refreshNow(false)}
               >
-                {t('notifications.clearAll')}
+                <IconRefresh size={13} />
               </button>
-            )}
+              {notifications.length > 0 && (
+                <button
+                  type="button"
+                  className={styles.clearAllBtn}
+                  onClick={() =>
+                    void clearAllNotifications().catch((err: unknown) => {
+                      if (extractUpstreamErrorCode(err) === 'session_expired') setOpen(false);
+                      handleUpstreamError(err, locale, 'notifications.error');
+                    })
+                  }
+                >
+                  {t('notifications.clearAll')}
+                </button>
+              )}
+            </div>
           </div>
 
           <div className={styles.list}>

@@ -20,22 +20,13 @@
     transition: transform var(--motion-standard) var(--ease-out);
   }
 
-  /* Collapsed hover/focus surface lift (2px) + diffuse purple-pink back-glow */
-  .isCollapsible:not(.isExpanded):hover .surface,
-  .isCollapsible:not(.isExpanded):focus-visible .surface {
+  /* Collapsed hover surface lift (2px) + diffuse purple-pink back-glow */
+  .isCollapsible:not(.isExpanded):hover .surface {
     transform: translateY(-2px);
     background: linear-gradient(150deg, #2b2a36, #24252d);
     box-shadow: 0 8px 16px #0007, 0 2px 5px #0004, 0 0 18px 3px #af86df40, 0 9px 30px 2px #807bd938;
     padding: 6px 8px;
     margin: -6px -8px;
-  }
-
-  .isCollapsible:not(.isExpanded):focus-visible {
-    outline: none;
-  }
-
-  .isCollapsible:not(.isExpanded):focus-visible .surface {
-    outline: 1px solid #c7b1edb3;
   }
 
   /* Expanded anchored downward floating card */
@@ -84,8 +75,7 @@
     transition: color var(--motion-feedback) var(--ease-standard);
   }
 
-  .isCollapsible:not(.isExpanded):hover .expandHint,
-  .isCollapsible:not(.isExpanded):focus-visible .expandHint {
+  .isCollapsible:not(.isExpanded):hover .expandHint {
     color: var(--pink-tag-text);
     background: linear-gradient(90deg, transparent, #262630 28%);
   }

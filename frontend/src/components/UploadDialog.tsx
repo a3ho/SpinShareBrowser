@@ -90,7 +90,11 @@ export const UploadDialog: React.FC = () => {
     >
       <Dialog.Portal>
         <Dialog.Overlay className={styles.overlay} />
-        <Dialog.Content className={styles.dialog} data-testid="upload-dialog">
+        <Dialog.Content
+          className={styles.dialog}
+          data-testid="upload-dialog"
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
           <div className={styles.header}>
             <Dialog.Title className={styles.title}>{t('upload.title')}</Dialog.Title>
             {!uploading && (

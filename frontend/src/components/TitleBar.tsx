@@ -54,8 +54,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({ modalOpen }) => {
 
   const scrollToTop = () => {
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const summary = document.querySelector<HTMLElement>('[data-filter-summary]');
-    summary?.focus({ preventScroll: true });
     window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
   };
 
@@ -127,6 +125,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({ modalOpen }) => {
                   align="end"
                   sideOffset={8}
                   className={styles.accountMenu}
+                  onOpenAutoFocus={(e) => e.preventDefault()}
+                  onCloseAutoFocus={(e) => e.preventDefault()}
                 >
                   <button
                     type="button"

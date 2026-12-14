@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { translate } from '../i18n';
 import {
   getBridge,
   type NotificationItem,
@@ -8,6 +9,8 @@ import {
   type SessionStatus,
 } from '../lib/bridge';
 import { sanitizeAvatarURL } from '../lib/chartModel';
+import { useAppStore } from './appStore';
+import { useCatalogStore } from './catalogStore';
 
 export interface ReviewCacheEntry {
   status: 'loading' | 'loaded' | 'error';
@@ -53,6 +56,7 @@ interface SessionStoreState {
   unreadCount: number;
   notificationsLoading: boolean;
   notificationsError: string | null;
+  notificationsFetchedAt: number;
 
   // Reviews (2-concurrency background queue + shared 60s manual refresh cooldown)
   reviewsBySong: Record<number, ReviewCacheEntry>;
@@ -73,7 +77,8 @@ interface SessionStoreState {
   deletePlaylist: (playlistId: number) => Promise<void>;
   saveSongPlaylists: (songId: number, playlistIds: number[]) => Promise<void>;
 
-  loadNotifications: () => Promise<void>;
+  loadNotifications: (opts?: { silent?: boolean; notifyOnIncrease?: boolean }) => Promise<void>;
+  maybeRefreshNotifications: (minIntervalMs: number, notifyOnIncrease?: boolean) => Promise<void>;
   clearNotification: (id: number) => Promise<void>;
   clearAllNotifications: () => Promise<void>;
 
@@ -89,6 +94,7 @@ interface SessionStoreState {
 const reviewQueue: number[] = [];
 const queuedSet = new Set<number>();
 let activeReviewFetches = 0;
+let notificationsInFlight: Promise<void> | null = null;
 
 export const useSessionStore = create<SessionStoreState>((set, get) => {
   const pumpReviewQueue = () => {
@@ -180,6 +186,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
     unreadCount: 0,
     notificationsLoading: false,
     notificationsError: null,
+    notificationsFetchedAt: 0,
 
     reviewsBySong: {},
     openReviewSongId: null,
@@ -199,6 +206,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
             })
             .catch(() => {});
           void get().refreshMyPlaylists();
+          void get().loadNotifications({ silent: true, notifyOnIncrease: false });
         }
       } else if (!st.connected) {
         set({
@@ -208,6 +216,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
           songPlaylists: {},
           notifications: [],
           unreadCount: 0,
+          notificationsError: null,
+          notificationsFetchedAt: 0,
         });
       }
     },
@@ -339,22 +349,61 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       });
     },
 
-    loadNotifications: async () => {
+    loadNotifications: async (opts) => {
       if (!get().status.connected) return;
-      set({ notificationsLoading: true, notificationsError: null });
-      try {
-        const res = await getBridge().fetchNotifications();
-        set({
-          notifications: res.notifications ?? [],
-          unreadCount: res.unread ?? 0,
-          notificationsLoading: false,
-        });
-      } catch (err) {
-        set({
-          notificationsLoading: false,
-          notificationsError: err instanceof Error ? err.message : String(err),
-        });
+      if (notificationsInFlight) {
+        await notificationsInFlight;
+        return;
       }
+      const silent = Boolean(opts?.silent) || get().notificationsFetchedAt > 0;
+      const prevFetchedAt = get().notificationsFetchedAt;
+      const prevUnread = get().unreadCount;
+      if (!silent) {
+        set({ notificationsLoading: true, notificationsError: null });
+      }
+      const run = (async () => {
+        try {
+          const res = await getBridge().fetchNotifications();
+          const list = res.notifications ?? [];
+          const nextUnread = res.unread ?? list.length;
+          set({
+            notifications: list,
+            unreadCount: nextUnread,
+            notificationsLoading: false,
+            notificationsError: null,
+            notificationsFetchedAt: Date.now(),
+          });
+          if (opts?.notifyOnIncrease && prevFetchedAt > 0 && nextUnread > prevUnread) {
+            const loc = useAppStore.getState().locale;
+            useCatalogStore.getState().showToast(
+              'info',
+              translate(loc, 'notifications.newToast', { count: nextUnread - prevUnread }),
+            );
+          }
+        } catch (err) {
+          if (!silent) {
+            set({
+              notificationsLoading: false,
+              notificationsError: err instanceof Error ? err.message : String(err),
+            });
+          } else {
+            set({ notificationsLoading: false });
+          }
+        } finally {
+          notificationsInFlight = null;
+        }
+      })();
+      notificationsInFlight = run;
+      await run;
+    },
+
+    maybeRefreshNotifications: async (minIntervalMs, notifyOnIncrease = true) => {
+      const st = get();
+      if (!st.status.connected) return;
+      if (st.notificationsFetchedAt > 0 && Date.now() - st.notificationsFetchedAt < minIntervalMs) {
+        return;
+      }
+      await get().loadNotifications({ silent: true, notifyOnIncrease });
     },
 
     clearNotification: async (id) => {

@@ -428,6 +428,7 @@ export const AuthModal: React.FC = () => {
           className={styles.modalCard}
           aria-describedby={undefined}
           data-testid="auth-modal"
+          onCloseAutoFocus={(e) => e.preventDefault()}
         >
           <Dialog.Title className="sr-only">{t('auth.onboardingTitle')}</Dialog.Title>
           <Dialog.Close asChild>

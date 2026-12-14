@@ -322,7 +322,6 @@ export const GlobalPlayer: React.FC<GlobalPlayerProps> = ({ modalOpen = false })
       e.preventDefault();
       volFocusInsideRef.current = false;
       setVolOpen(false);
-      volBtnRef.current?.focus({ preventScroll: true });
     }
   };
 
@@ -446,7 +445,6 @@ export const GlobalPlayer: React.FC<GlobalPlayerProps> = ({ modalOpen = false })
                 aria-label={t('player.retryAria', { title: track.title })}
                 onClick={() => {
                   retryCurrent();
-                  coverBtnRef.current?.focus({ preventScroll: true });
                 }}
               >
                 {t('player.retry')}
@@ -552,6 +550,7 @@ export const GlobalPlayer: React.FC<GlobalPlayerProps> = ({ modalOpen = false })
                     data-testid="player-volume-popover"
                     onOpenAutoFocus={(e) => e.preventDefault()}
                     onCloseAutoFocus={(e) => e.preventDefault()}
+                    onFocusOutside={(e) => e.preventDefault()}
                     onPointerDownOutside={(e) => {
                       if (volDraggingRef.current) {
                         e.preventDefault();

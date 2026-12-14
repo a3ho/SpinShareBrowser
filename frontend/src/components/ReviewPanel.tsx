@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { formatDuration } from '../i18n';
 import { formatReviewDate, sanitizeAvatarURL, type ChartItem } from '../lib/chartModel';
@@ -36,9 +36,6 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
   const [submitting, setSubmitting] = useState(false);
   const [composeError, setComposeError] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
-  const returnFocusOnCloseRef = useRef(false);
 
   useEffect(() => {
     enqueueReviewsFetch(chart.id, pinnedMode);
@@ -320,7 +317,6 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
     >
       <Popover.Trigger asChild>
         <button
-          ref={triggerRef}
           type="button"
           className={`${styles.toggleBtn} ${isError ? styles.toggleError : ''}`}
           aria-label={toggleAria}
@@ -336,8 +332,6 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
-          ref={contentRef}
-          tabIndex={-1}
           side="bottom"
           align="start"
           sideOffset={8}
@@ -345,9 +339,6 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
           className={styles.popoverContent}
           role="dialog"
           aria-label={t('reviews.heading', { title: chart.title })}
-          onEscapeKeyDown={() => {
-            returnFocusOnCloseRef.current = true;
-          }}
           onPointerDownOutside={(e) => {
             const target = e.target as HTMLElement | null;
             // Switching directly to another chart's review button: let its trigger switch openReviewSongId atomically.
@@ -355,19 +346,8 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
               e.preventDefault();
             }
           }}
-          onOpenAutoFocus={(e) => {
-            e.preventDefault();
-            contentRef.current?.focus({ preventScroll: true });
-          }}
-          onCloseAutoFocus={(e) => {
-            e.preventDefault();
-            const shouldRestore =
-              returnFocusOnCloseRef.current && useSessionStore.getState().openReviewSongId === null;
-            returnFocusOnCloseRef.current = false;
-            if (shouldRestore) {
-              triggerRef.current?.focus({ preventScroll: true });
-            }
-          }}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
         >
           {renderReviewBody(true)}
         </Popover.Content>

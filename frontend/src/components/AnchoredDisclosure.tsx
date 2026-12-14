@@ -115,7 +115,6 @@ export const AnchoredDisclosure: React.FC<AnchoredDisclosureProps> = ({
       if (e.key === 'Escape') {
         e.stopPropagation();
         collapse();
-        wrapperRef.current?.focus({ preventScroll: true });
       }
     };
     const onResize = () => collapse();

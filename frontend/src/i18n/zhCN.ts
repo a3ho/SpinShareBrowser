@@ -19,6 +19,7 @@ export const zhCN: Record<MessageKey, string> = {
   // Topbar & Account
   'nav.settings': '设置',
   'nav.notifications': '通知',
+  'nav.notificationsUnread': '通知（{count} 条未读）',
   'nav.signIn': '登录',
   'nav.accountMenu': '账号菜单：{username}',
   'account.myPlaylists': '我的歌单',
@@ -322,6 +323,8 @@ export const zhCN: Record<MessageKey, string> = {
   'notifications.goToChart': '查看谱面',
   'notifications.loading': '正在加载通知…',
   'notifications.error': '无法加载通知',
+  'notifications.refresh': '刷新',
+  'notifications.newToast': '收到 {count} 条新通知',
 
   // User Profile & Chart Overlay
   'profile.close': '返回谱面浏览',

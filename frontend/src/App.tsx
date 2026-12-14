@@ -32,15 +32,28 @@ import { DirectoryConfirmDialog, HostConfirmDialog, QueueDock } from './componen
 import { Footer } from './components/Footer';
 import styles from './App.module.css';
 
-function isInteractiveShortcutTarget(target: EventTarget | null): boolean {
+const NOTIF_FOCUS_REFRESH_MS = 5 * 60 * 1000;
+const NOTIF_VISIBLE_POLL_MS = 10 * 60 * 1000;
+
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'submit',
+  'reset',
+  'checkbox',
+  'radio',
+  'range',
+  'file',
+  'color',
+  'image',
+]);
+
+function isTextEditingElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
-  if (
-    target.closest(
-      'input, textarea, select, button, a[href], summary, [role="slider"], [role="combobox"], [role="listbox"], [role="menu"], [role="menuitem"], [role="dialog"]',
-    )
-  ) {
-    return true;
+  if (target.tagName === 'TEXTAREA') return true;
+  if (target.tagName === 'INPUT') {
+    const inputType = ((target as HTMLInputElement).type || 'text').toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(inputType);
   }
   return false;
 }
@@ -168,6 +181,7 @@ export function App() {
         if (useInstallStore.getState().activeJobsCount === 0 && useCatalogStore.getState().charts.length > 0) {
           void useInstallStore.getState().refreshIndex();
         }
+        void useSessionStore.getState().maybeRefreshNotifications(NOTIF_FOCUS_REFRESH_MS, true);
       }),
       bridge.onEvent('app:dialog', (data) => {
         useAppStore.getState().setHostDialog((data as HostDialog | null) ?? null);
@@ -267,24 +281,57 @@ export function App() {
     }
   }, [charts.length]);
 
-  // Global keyboard shortcuts for audio preview (Space / ArrowLeft / ArrowRight) + hidden pause.
+  // Global desktop-native keyboard control (capture phase) + clear residual non-text control focus + hidden pause.
   useEffect(() => {
+    const clearResidualControlFocus = (target: EventTarget | null) => {
+      if (isTextEditingElement(target)) return;
+      window.setTimeout(() => {
+        const active = document.activeElement;
+        if (
+          active instanceof HTMLElement &&
+          active !== document.body &&
+          active !== document.documentElement &&
+          !isTextEditingElement(active) &&
+          !active.closest('[role="listbox"]')
+        ) {
+          active.blur();
+        }
+      }, 0);
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      clearResidualControlFocus(e.target);
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (modalOpenRef.current) return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (isInteractiveShortcutTarget(e.target)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      // Only yield keyboard control when the user is actively typing in a text field.
+      if (isTextEditingElement(e.target) || isTextEditingElement(document.activeElement)) return;
+      if (document.querySelector('[role="listbox"][data-state="open"]')) return;
 
       const player = usePlayerStore.getState();
-      if (!player.track || player.status === 'idle' || player.status === 'error') return;
+      const hasActiveTrack = Boolean(player.track && player.status !== 'idle' && player.status !== 'error');
 
       if (e.code === 'Space') {
+        if (hasActiveTrack) {
+          e.preventDefault();
+          e.stopPropagation();
+          player.togglePlayPause(true);
+        } else if (
+          document.activeElement instanceof HTMLElement &&
+          document.activeElement !== document.body &&
+          document.activeElement !== document.documentElement
+        ) {
+          document.activeElement.blur();
+        }
+      } else if (e.code === 'ArrowLeft' && hasActiveTrack) {
         e.preventDefault();
-        player.togglePlayPause(true);
-      } else if (e.code === 'ArrowLeft') {
-        e.preventDefault();
+        e.stopPropagation();
         player.seekRelative(-5);
-      } else if (e.code === 'ArrowRight') {
+      } else if (e.code === 'ArrowRight' && hasActiveTrack) {
         e.preventDefault();
+        e.stopPropagation();
         player.seekRelative(5);
       }
     };
@@ -292,6 +339,8 @@ export function App() {
     const onVisibility = () => {
       if (document.hidden) {
         usePlayerStore.getState().pauseForHidden();
+      } else {
+        void useSessionStore.getState().maybeRefreshNotifications(NOTIF_FOCUS_REFRESH_MS, true);
       }
     };
 
@@ -299,14 +348,26 @@ export function App() {
       usePlayerStore.getState().pauseForHidden();
     };
 
-    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerup', onPointerUp, true);
+    window.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerup', onPointerUp, true);
+      window.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onPageHide);
     };
+  }, []);
+
+  // Polite visible-window notification check (every 10 minutes, never while hidden/minimized).
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (!document.hidden) {
+        void useSessionStore.getState().maybeRefreshNotifications(NOTIF_VISIBLE_POLL_MS, true);
+      }
+    }, NOTIF_VISIBLE_POLL_MS);
+    return () => window.clearInterval(id);
   }, []);
 
   // Scroll performance isolation class (`html.is-scrolling`).

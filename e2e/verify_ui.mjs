@@ -509,8 +509,15 @@ async function run() {
 
       await page.goto(url, { waitUntil: 'networkidle' });
       await page.waitForSelector('text=Hypernova Drift', { timeout: 10000 });
-      // Wait for installation index check to settle
+      // Wait for installation index check & proactive notification preload to settle
       await page.waitForTimeout(250);
+
+      // Proactive notifications: unread badge must appear automatically on startup without clicking the bell!
+      await page.getByTestId('notifications-badge').waitFor({ state: 'visible', timeout: 5000 });
+      const initialBadge = (await page.getByTestId('notifications-badge').textContent())?.trim();
+      if (initialBadge !== '1') {
+        throw new Error(`[${lang}@notifications] expected proactive unread badge "1", got ${JSON.stringify(initialBadge)}`);
+      }
 
       for (const vp of viewports) {
         await page.setViewportSize({ width: vp.width, height: vp.height });
@@ -581,6 +588,54 @@ async function run() {
       if (await page.getByTestId('player-volume-popover').isVisible()) {
         throw new Error(`[${lang}@player-volume] volume popover stayed open after releasing outside`);
       }
+
+      // Desktop-native zero-focus-conflict check:
+      // 1) Click a regular control (e.g., XD difficulty filter pill), confirm focus does NOT stick on it with an outline.
+      // 2) Press Space -> must control global player (playing <-> paused), NEVER re-toggle the previously clicked control!
+      // 3) Click into search input -> typing Space must go into search text, not pause playback.
+      await page.getByTestId('global-player').waitFor({ state: 'visible', timeout: 5000 });
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="global-player"]')?.getAttribute('data-status') === 'playing',
+        { timeout: 5000 },
+      );
+      const revSwitch = page.getByTestId('expand-all-reviews-switch');
+      const revBefore = await revSwitch.getAttribute('aria-checked');
+      await revSwitch.click();
+      await page.waitForTimeout(80);
+      const revAfterClick = await revSwitch.getAttribute('aria-checked');
+      if (revAfterClick === revBefore) {
+        throw new Error(`[${lang}@focus-check] switch click did not toggle`);
+      }
+      // Collapse back so popover tests below run in default mode
+      await revSwitch.click();
+      await page.waitForTimeout(80);
+      const activeAfterClick = await page.evaluate(() => document.activeElement?.tagName || '');
+      if (activeAfterClick !== 'BODY') {
+        throw new Error(`[${lang}@focus-check] expected non-text control click to release focus back to BODY, got ${activeAfterClick}`);
+      }
+      await page.keyboard.press('Space');
+      await page.waitForTimeout(120);
+      const statusAfterSpace = await page.getByTestId('global-player').getAttribute('data-status');
+      const revAfterSpace = await revSwitch.getAttribute('aria-checked');
+      if (statusAfterSpace !== 'paused' || revAfterSpace !== revBefore) {
+        throw new Error(
+          `[${lang}@focus-check] Space must control global player without toggling previous control: status=${statusAfterSpace} rev=${revAfterSpace}`,
+        );
+      }
+      await page.keyboard.press('Space');
+      await page.waitForTimeout(120);
+      // Typing Space inside search input must stay inside the input and NOT toggle player state.
+      await searchInput.click();
+      await page.keyboard.type('a b');
+      const typedSearch = await searchInput.inputValue();
+      const statusDuringTyping = await page.getByTestId('global-player').getAttribute('data-status');
+      if (typedSearch !== 'a b' || statusDuringTyping !== 'playing') {
+        throw new Error(
+          `[${lang}@focus-check] typing Space in search input failed or hijacked player: val=${JSON.stringify(typedSearch)} status=${statusDuringTyping}`,
+        );
+      }
+      await searchInput.fill('');
+      await page.evaluate(() => (document.activeElement)?.blur?.());
 
       // Direct switching between review popovers without closing the previous one must switch cleanly in 1 click!
       await page.getByTestId('review-toggle-1001').click();

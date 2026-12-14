@@ -41,7 +41,13 @@ export const ChoiceSelect: React.FC<ChoiceSelectProps> = ({
         </Select.Icon>
       </Select.Trigger>
       <Select.Portal>
-        <Select.Content className={styles.content} position="popper" sideOffset={6} align="start">
+        <Select.Content
+          className={styles.content}
+          position="popper"
+          sideOffset={6}
+          align="start"
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
           <Select.Viewport className={styles.viewport}>
             {options.map((opt) => (
               <Select.Item

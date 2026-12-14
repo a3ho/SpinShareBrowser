@@ -55,6 +55,8 @@ export const HelpPopover: React.FC<HelpPopoverProps> = ({
           className={styles.content}
           role="tooltip"
           onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+          onFocusOutside={(e) => e.preventDefault()}
           onPointerEnter={scheduleOpen}
           onPointerLeave={scheduleClose}
         >

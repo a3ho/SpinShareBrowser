@@ -86,13 +86,9 @@
     color: #fff;
   }
 
-  :focus {
-    outline: none;
-  }
-
+  :focus,
   :focus-visible {
-    outline: 1px solid var(--focus-ring);
-    outline-offset: 2px;
+    outline: none;
   }
 
   /* Custom dark scrollbar matching DESIGN.md */

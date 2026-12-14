@@ -8,10 +8,6 @@
     overflow: visible;
   }
 
-  .card:focus-within {
-    z-index: 5;
-  }
-
   .headingGrid {
     display: grid;
     grid-template-columns: 0.95fr 1fr;
@@ -108,7 +104,6 @@
   }
 
   .coverBox:hover .playOverlay,
-  .playOverlay:focus-visible,
   .coverPlaying .playOverlay {
     opacity: 1;
   }
@@ -173,8 +168,7 @@
       background var(--motion-feedback) var(--ease-standard);
   }
 
-  .card:hover .officialLink,
-  .card:focus-within .officialLink {
+  .card:hover .officialLink {
     opacity: 0.82;
   }
 

@@ -132,7 +132,12 @@ export function DirectoryConfirmDialog() {
     >
       <Dialog.Portal>
         <Dialog.Overlay className={styles.overlay} />
-        <Dialog.Content className={styles.dialog} aria-describedby={undefined}>
+        <Dialog.Content
+          className={styles.dialog}
+          aria-describedby={undefined}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
           <header className={styles.dialogHeader}>
             <Dialog.Title className={styles.dialogTitle}>{t('dirConfirm.title')}</Dialog.Title>
             <Dialog.Close asChild>
@@ -197,7 +202,12 @@ export function HostConfirmDialog() {
     >
       <Dialog.Portal>
         <Dialog.Overlay className={styles.overlay} />
-        <Dialog.Content className={styles.dialog} aria-describedby={undefined}>
+        <Dialog.Content
+          className={styles.dialog}
+          aria-describedby={undefined}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
           <header className={styles.dialogHeader}>
             <Dialog.Title className={styles.dialogTitle}>
               {isClose

@@ -11,8 +11,7 @@
       background var(--motion-feedback) var(--ease-standard);
   }
 
-  .trigger:hover,
-  .trigger:focus-visible {
+  .trigger:hover {
     color: var(--text);
     background: var(--surface-hover);
   }

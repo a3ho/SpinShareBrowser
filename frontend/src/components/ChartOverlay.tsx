@@ -28,7 +28,12 @@ export const ChartOverlay: React.FC = () => {
     >
       <Dialog.Portal>
         <Dialog.Overlay className={styles.overlay} />
-        <Dialog.Content className={styles.dialog} data-testid="chart-overlay">
+        <Dialog.Content
+          className={styles.dialog}
+          data-testid="chart-overlay"
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
           <div className={styles.header}>
             <Dialog.Title className={styles.title}>{overlay.title}</Dialog.Title>
             <Dialog.Close asChild>

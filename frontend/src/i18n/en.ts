@@ -17,6 +17,7 @@ export const en = {
   // Topbar & Account
   'nav.settings': 'Settings',
   'nav.notifications': 'Notifications',
+  'nav.notificationsUnread': 'Notifications ({count} unread)',
   'nav.signIn': 'Sign in',
   'nav.accountMenu': 'Account menu: {username}',
   'account.myPlaylists': 'My playlists',
@@ -320,6 +321,8 @@ export const en = {
   'notifications.goToChart': 'View chart',
   'notifications.loading': 'Loading notifications…',
   'notifications.error': 'Could not load notifications',
+  'notifications.refresh': 'Refresh',
+  'notifications.newToast': '{count} new SpinShare notification(s)',
 
   // User Profile & Chart Overlay
   'profile.close': 'Back to chart browser',

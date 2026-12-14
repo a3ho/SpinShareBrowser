@@ -87,7 +87,14 @@ export const PlaylistPickerPopover: React.FC<PlaylistPickerProps> = ({
     <Popover.Root open={open} onOpenChange={handleOpenChange}>
       <Popover.Trigger asChild>{trigger}</Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content side="bottom" align="end" sideOffset={8} className={styles.pickerPopover}>
+        <Popover.Content
+          side="bottom"
+          align="end"
+          sideOffset={8}
+          className={styles.pickerPopover}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
           <h4 className={styles.pickerTitle}>{t('playlists.pickerTitle')}</h4>
 
           <div className={styles.pickerList}>
@@ -209,7 +216,11 @@ export const MyPlaylistsDialog: React.FC = () => {
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Portal>
         <Dialog.Overlay className={styles.overlay} />
-        <Dialog.Content className={styles.dialog}>
+        <Dialog.Content
+          className={styles.dialog}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
           <div className={styles.dialogHeader}>
             <Dialog.Title className={styles.dialogTitle}>{t('playlists.title')}</Dialog.Title>
             <Dialog.Close asChild>
@@ -400,7 +411,11 @@ export const PlaylistSyncDialog: React.FC = () => {
     >
       <Dialog.Portal>
         <Dialog.Overlay className={styles.overlay} />
-        <Dialog.Content className={styles.syncDialog}>
+        <Dialog.Content
+          className={styles.syncDialog}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
           <div className={styles.dialogHeader}>
             <Dialog.Title className={styles.dialogTitle}>
               {t('playlists.syncTitle')}: {title}

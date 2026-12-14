@@ -26,7 +26,7 @@ Verified against `SpinShare/server` (Symfony) source code and live endpoint beha
 
 ## 3. Explicit User-Session Web Endpoints (Optional Signed-In Mode)
 
-When a user voluntarily signs in to `spinsha.re` through the embedded sign-in window, the local client stores the session cookies encrypted via Windows DPAPI (`session.dat`, user-scoped, deleted on sign-out and uninstall) and serializes user-initiated web actions through a spaced serial write queue (≥1.2s interval, no retries on write, no background polling).
+When a user voluntarily signs in to `spinsha.re`, the local client stores session cookies encrypted via Windows DPAPI (`session.dat`, user-scoped, deleted on sign-out and uninstall) and serializes user-initiated web write actions through a spaced serial write queue (≥1.2s interval, no retries on write).
 
 | Action | Upstream Endpoint & Verified Behavior |
 |---|---|
@@ -35,7 +35,7 @@ When a user voluntarily signs in to `spinsha.re` through the embedded sign-in wi
 | **Add / replace playlist membership** | `POST /song/{id}` (`submitPlaylist`, hand-written form without CSRF). **Important quirks**: (1) accessing `/song/{id}` increments `views`; (2) replacement semantics (removes song from all user playlists then re-adds checked `playlist_{index}=on`); (3) checkbox order is oldest-first (opposite of `/api/user/{id}/playlists`), so map checkboxes by rendered playlist title/ID carefully and always fresh-read before writing. |
 | **Remove chart from playlist** | `GET /playlist/{playlistId}/song/{songId}/delete` — **zero view-count side effect**; always prefer this route for pure removal instead of posting to `/song/{id}`. |
 | **Publish / delete review** | `POST /song/{id}?tab=reviews&action=add` (no CSRF; self-review is silently ignored by server; verify against `/api/song/{id}/reviews`); delete via review deletion route and verify target `reviewId` removal (never assume user has at most one review). |
-| **Notifications** | Read on explicit user open only (`GET /`, never background-polled); clear single / clear all via notification anchor routes (URL-encode `returnUrl`). |
+| **Notifications** | Read via `GET /` on sign-in / startup, throttled foreground resume (≥5 min), low-frequency visible-window checks (≥10 min), and user open (never polled while hidden/minimized); clear single / clear all via notification anchor routes (URL-encode `returnUrl`). |
 | **Upload / manage own charts** | `GET /upload` (parse `<select>` options properly with HTML parser, not fragile regex) → `POST /upload` streaming multipart (never load full 512 MiB ZIP multiple times into RAM); update/delete own charts via user-confirmed routes. |
 
 ### Security Requirements for Embedded Sign-In Window
