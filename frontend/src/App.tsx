@@ -9,6 +9,8 @@ import {
   type WindowState,
 } from './lib/bridge';
 import { computeFilteredResults } from './lib/filtering';
+import { translate } from './i18n';
+import { mapSyncErrorKey } from './lib/upstreamErrors';
 import { useAppStore, useT } from './stores/appStore';
 import { useCatalogStore } from './stores/catalogStore';
 import { useFilterStore } from './stores/filterStore';
@@ -188,9 +190,34 @@ export function App() {
           await useCatalogStore.getState().loadFromBackend();
           if (disposed) return;
           void useInstallStore.getState().refreshIndex();
-        }
 
-        if (!boot.catalogStatus.hasData || boot.catalogStatus.stale) {
+          if (boot.catalogStatus.stale) {
+            // Instant startup with cached charts + non-blocking background refresh.
+            void useCatalogStore
+              .getState()
+              .syncAutomatic(false)
+              .then((res) => {
+                if (disposed) return;
+                const loc = useAppStore.getState().locale;
+                if (res.outcome === 'updated') {
+                  usePlayerStore.getState().reconcileCatalog(useCatalogStore.getState().byId);
+                  void useInstallStore.getState().refreshIndex();
+                  useCatalogStore.getState().showToast(
+                    'success',
+                    translate(loc, 'sync.toastUpdated', { count: res.status.chartCount }),
+                  );
+                } else if (res.outcome === 'failed') {
+                  useCatalogStore.getState().showToast(
+                    'error',
+                    translate(loc, 'sync.toastFailed', {
+                      reason: translate(loc, mapSyncErrorKey(res.errorCode || '')),
+                    }),
+                  );
+                }
+              })
+              .catch(() => {});
+          }
+        } else {
           await useCatalogStore.getState().runStartupSync();
           if (disposed) return;
           usePlayerStore.getState().reconcileCatalog(useCatalogStore.getState().byId);

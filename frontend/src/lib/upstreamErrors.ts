@@ -5,6 +5,33 @@ import { useSessionStore } from '../stores/sessionStore';
 const CODE_PREFIX_RE = /^([a-z][a-z0-9_]*)(?::|$)/;
 
 /**
+ * Maps Go catalog sync error codes to localized i18n message keys.
+ */
+export function mapSyncErrorKey(code: string): MessageKey {
+  switch (code) {
+    case 'charts_access_denied':
+      return 'sync.errAccessDenied';
+    case 'charts_rate_limited':
+      return 'sync.errRateLimited';
+    case 'charts_request_timeout':
+    case 'charts_remote_timeout':
+    case 'charts_timeout':
+    case 'charts_response_incomplete':
+      return 'sync.errTimeout';
+    case 'charts_server_error':
+      return 'sync.errServer';
+    case 'charts_invalid_response':
+    case 'charts_response_too_large':
+    case 'charts_request_rejected':
+      return 'sync.errInvalid';
+    case 'charts_cache_error':
+      return 'sync.errCache';
+    default:
+      return 'sync.errNetwork';
+  }
+}
+
+/**
  * Extracts a structured backend error code from a Wails RPC Error or string.
  */
 export function extractUpstreamErrorCode(err: unknown): string {

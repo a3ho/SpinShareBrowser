@@ -3,6 +3,7 @@ import { formatDuration, type MessageKey } from '../i18n';
 import { DIFFICULTIES, type DifficultyIndex } from '../lib/chartModel';
 import type { DatePreset } from '../lib/filtering';
 import { IconChevronDown, IconRefresh } from '../lib/icons';
+import { mapSyncErrorKey } from '../lib/upstreamErrors';
 import { useAppStore, useT } from '../stores/appStore';
 import { useCatalogStore } from '../stores/catalogStore';
 import { useFilterStore } from '../stores/filterStore';
@@ -17,6 +18,7 @@ export const FilterBar: React.FC = () => {
   const exiting = useAppStore((s) => s.exiting);
 
   const syncing = useCatalogStore((s) => s.syncing);
+  const syncProgress = useCatalogStore((s) => s.progress);
   const catalogStatus = useCatalogStore((s) => s.status);
   const syncManual = useCatalogStore((s) => s.syncManual);
   const showToast = useCatalogStore((s) => s.showToast);
@@ -70,19 +72,7 @@ export const FilterBar: React.FC = () => {
         t('sync.toastCooldown', { time: formatDuration(res.status.retryAfterSeconds, locale) }),
       );
     } else {
-      const reasonKey: MessageKey =
-        res.errorCode === 'charts_rate_limited'
-          ? 'sync.errRateLimited'
-          : res.errorCode === 'charts_access_denied'
-            ? 'sync.errAccessDenied'
-            : res.errorCode === 'charts_request_timeout' || res.errorCode === 'charts_remote_timeout'
-              ? 'sync.errTimeout'
-              : res.errorCode === 'charts_server_error'
-                ? 'sync.errServer'
-                : res.errorCode === 'charts_cache_error'
-                  ? 'sync.errCache'
-                  : 'sync.errNetwork';
-      showToast('error', t('sync.toastFailed', { reason: t(reasonKey) }));
+      showToast('error', t('sync.toastFailed', { reason: t(mapSyncErrorKey(res.errorCode || '')) }));
     }
   };
 
@@ -127,9 +117,11 @@ export const FilterBar: React.FC = () => {
             onClick={() => void handleManualSync()}
           >
             <IconRefresh size={14} className={syncing ? styles.spin : ''} />
-            <span>
+            <span className="tabular-nums">
               {syncing
-                ? t('sync.syncing')
+                ? syncProgress.phase === 'receiving' && syncProgress.bytesReceived > 0
+                  ? `${t('sync.syncing')} ${(syncProgress.bytesReceived / (1024 * 1024)).toFixed(1)} MB`
+                  : t('sync.syncing')
                 : catalogStatus && catalogStatus.retryAfterSeconds > 0
                   ? `${t('sync.manualButton')} (${formatDuration(catalogStatus.retryAfterSeconds, locale)})`
                   : t('sync.manualButton')}

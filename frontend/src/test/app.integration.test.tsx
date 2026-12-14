@@ -275,4 +275,63 @@ describe('App integration & UI invariants', () => {
     expect(await screen.findByText('SpinShare Browser v3.0.0')).toBeInTheDocument();
     expect(document.body.querySelectorAll('[title]').length).toBe(0);
   });
+
+  it('opens immediately with stale cached charts and refreshes non-blockingly in the background', async () => {
+    resetStores();
+    let resolveSync!: (v: unknown) => void;
+    const pendingSync = new Promise((r) => {
+      resolveSync = r;
+    });
+
+    const base = createMockBridge();
+    const bootVal = await base.getBootstrap();
+    const mock = createMockBridge({
+      getBootstrap: vi.fn(async () => ({
+        ...bootVal,
+        catalogStatus: { ...bootVal.catalogStatus, hasData: true, stale: true },
+      })),
+      syncCatalogAutomatic: vi.fn(() => pendingSync as never),
+    });
+    setBridgeOverride(mock);
+
+    render(<App />);
+
+    // Cached charts appear immediately with NO blocking startup sync modal!
+    await waitFor(() => {
+      expect(screen.getByText('Starlight Velocity')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('dialog', { name: 'Syncing chart library' })).not.toBeInTheDocument();
+    expect(mock.syncCatalogAutomatic).toHaveBeenCalledWith(false);
+
+    // Complete background sync -> toast reports updated chart count.
+    resolveSync({
+      outcome: 'updated',
+      changed: true,
+      status: { ...bootVal.catalogStatus, hasData: true, stale: false, chartCount: 2 },
+    });
+    expect(await screen.findByText('Chart library updated (2 charts)')).toBeInTheDocument();
+  });
+
+  it('shows the blocking startup sync modal only on first launch with no local cache', async () => {
+    resetStores();
+    const base = createMockBridge();
+    const bootVal = await base.getBootstrap();
+    const mock = createMockBridge({
+      getBootstrap: vi.fn(async () => ({
+        ...bootVal,
+        catalogStatus: { ...bootVal.catalogStatus, hasData: false, stale: true, chartCount: 0 },
+      })),
+      syncCatalogAutomatic: vi.fn(
+        () => new Promise(() => {}) as never, // keep in loading state to inspect modal
+      ),
+    });
+    setBridgeOverride(mock);
+
+    render(<App />);
+
+    expect(await screen.findByRole('dialog', { name: 'Syncing chart library' })).toBeInTheDocument();
+    expect(
+      screen.getByText('Downloading the SpinShare chart library for local browsing'),
+    ).toBeInTheDocument();
+  });
 });

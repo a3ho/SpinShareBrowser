@@ -2,28 +2,10 @@ import { useEffect, useState } from 'react';
 import { useAppStore, useT } from '../stores/appStore';
 import { useCatalogStore } from '../stores/catalogStore';
 import { useInstallStore } from '../stores/installStore';
-import { formatDuration, type MessageKey } from '../i18n';
+import { formatDuration } from '../i18n';
 import { IconAlert, IconCheck, IconClose, IconRefresh } from '../lib/icons';
+import { mapSyncErrorKey } from '../lib/upstreamErrors';
 import styles from './StartupSyncModal.module.css';
-
-function mapSyncErrorKey(code: string): MessageKey {
-  switch (code) {
-    case 'charts_access_denied':
-      return 'sync.errAccessDenied';
-    case 'charts_rate_limited':
-      return 'sync.errRateLimited';
-    case 'charts_timeout':
-      return 'sync.errTimeout';
-    case 'charts_server_error':
-      return 'sync.errServer';
-    case 'charts_invalid_response':
-      return 'sync.errInvalid';
-    case 'charts_cache_error':
-      return 'sync.errCache';
-    default:
-      return 'sync.errNetwork';
-  }
-}
 
 export function StartupSyncModal() {
   const t = useT();

@@ -47,6 +47,7 @@ const defaultProgress: CatalogProgress = {
 };
 
 let toastSeq = 0;
+let inFlightCatalogLoad: Promise<CatalogStatus> | null = null;
 
 function indexCharts(rawList: unknown[]): {
   charts: ChartItem[];
@@ -83,48 +84,61 @@ export const useCatalogStore = create<CatalogStoreState>((set, get) => ({
   toast: null,
 
   loadFromBackend: async () => {
-    // Prefer zero-copy same-origin HTTP fetch (/local/catalog.json) when running inside Wails desktop
-    // to avoid double-encoding 14+ MB JSON across Wails JSON-RPC bindings; fall back seamlessly to
-    // getBridge().getCatalog() in tests / mock environments.
-    const isMocked =
-      typeof window !== 'undefined' &&
-      Boolean((window as { __SPINSHARE_MOCK__?: unknown }).__SPINSHARE_MOCK__);
-    if (!isMocked && typeof fetch === 'function') {
-      try {
-        const [st, resp] = await Promise.all([
-          getBridge().getCatalogStatus(),
-          fetch('/local/catalog.json', { cache: 'no-store' }),
-        ]);
-        const ct = resp.headers.get('content-type') || '';
-        if (resp.ok && ct.includes('application/json')) {
-          const rawList = (await resp.json()) as unknown[];
-          if (Array.isArray(rawList)) {
-            const { charts, byId, byRef } = indexCharts(rawList);
-            set({
-              charts,
-              byId,
-              byRef,
-              status: st,
-              progress: st?.progress ?? defaultProgress,
-            });
-            return st;
+    if (inFlightCatalogLoad) {
+      return inFlightCatalogLoad;
+    }
+    const task = (async (): Promise<CatalogStatus> => {
+      // Prefer zero-copy same-origin HTTP fetch (/local/catalog.json) when running inside Wails desktop
+      // to avoid double-encoding 14+ MB JSON across Wails JSON-RPC bindings; fall back seamlessly to
+      // getBridge().getCatalog() in tests / mock environments.
+      const isMocked =
+        typeof window !== 'undefined' &&
+        Boolean((window as { __SPINSHARE_MOCK__?: unknown }).__SPINSHARE_MOCK__);
+      if (!isMocked && typeof fetch === 'function') {
+        try {
+          const [st, resp] = await Promise.all([
+            getBridge().getCatalogStatus(),
+            fetch('/local/catalog.json', { cache: 'no-store' }),
+          ]);
+          const ct = resp.headers.get('content-type') || '';
+          if (resp.ok && ct.includes('application/json')) {
+            const rawList = (await resp.json()) as unknown[];
+            if (Array.isArray(rawList)) {
+              const { charts, byId, byRef } = indexCharts(rawList);
+              set({
+                charts,
+                byId,
+                byRef,
+                status: st,
+                progress: st?.progress ?? defaultProgress,
+              });
+              return st;
+            }
           }
+        } catch {
+          // Fallback to RPC bridge below.
         }
-      } catch {
-        // Fallback to RPC bridge below.
+      }
+
+      const payload = await getBridge().getCatalog();
+      const { charts, byId, byRef } = indexCharts(payload.charts ?? []);
+      set({
+        charts,
+        byId,
+        byRef,
+        status: payload.status,
+        progress: payload.status?.progress ?? defaultProgress,
+      });
+      return payload.status;
+    })();
+    inFlightCatalogLoad = task;
+    try {
+      return await task;
+    } finally {
+      if (inFlightCatalogLoad === task) {
+        inFlightCatalogLoad = null;
       }
     }
-
-    const payload = await getBridge().getCatalog();
-    const { charts, byId, byRef } = indexCharts(payload.charts ?? []);
-    set({
-      charts,
-      byId,
-      byRef,
-      status: payload.status,
-      progress: payload.status?.progress ?? defaultProgress,
-    });
-    return payload.status;
   },
 
   setProgress: (p) => set({ progress: p, syncing: p.inProgress }),
@@ -132,16 +146,14 @@ export const useCatalogStore = create<CatalogStoreState>((set, get) => ({
 
   runStartupSync: async () => {
     const st = get().status;
-    if (!st || (!st.hasData && !st.stale)) {
-      if (st && st.hasData && !st.stale) return;
-    }
-    if (st && st.hasData && !st.stale) return;
+    // Blocking startup modal is strictly for first launch with zero local chart data.
+    // When cached data already exists, App runs a non-blocking background refresh instead.
+    if (st && st.hasData) return;
 
-    const isFirst = !st || !st.hasData;
     set({
       startupOpen: true,
       startupMode: 'loading',
-      startupIsFirst: isFirst,
+      startupIsFirst: true,
       startupErrorCode: '',
       syncing: true,
     });
