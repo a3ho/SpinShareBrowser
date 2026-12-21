@@ -199,6 +199,10 @@ export const en = {
   'toolbar.checkingInstall': 'Checking local installations…',
   'toolbar.installCheckFailed': 'Could not verify local chart files',
   'toolbar.retryCheck': 'Retry check',
+  'toolbar.installHiddenByFilters': '{count} more installed charts are hidden by the filters above',
+  'toolbar.differentHiddenByFilters': '{count} more modified local charts are hidden by the filters above',
+  'toolbar.showAllInstalled': 'Show all installed',
+  'toolbar.showAllDifferent': 'Show all modified',
 
   // Pagination & Empty Stage
   'pager.perPage': 'Per page',

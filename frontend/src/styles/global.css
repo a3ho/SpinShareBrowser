@@ -81,6 +81,12 @@
     overflow-x: hidden;
   }
 
+  /* html keeps a permanent scrollbar gutter, so Radix/react-remove-scroll must not add right compensation. */
+  html body[data-scroll-locked] {
+    margin-right: 0 !important;
+    padding-right: 0 !important;
+  }
+
   ::selection {
     background: #683a55;
     color: #fff;

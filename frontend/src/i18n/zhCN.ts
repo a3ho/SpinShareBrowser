@@ -201,6 +201,10 @@ export const zhCN: Record<MessageKey, string> = {
   'toolbar.checkingInstall': '正在核对本地安装状态…',
   'toolbar.installCheckFailed': '无法核对本地谱面文件',
   'toolbar.retryCheck': '重试核对',
+  'toolbar.installHiddenByFilters': '当前筛选条件隐藏了另外 {count} 首已安装谱面',
+  'toolbar.differentHiddenByFilters': '当前筛选条件隐藏了另外 {count} 首本地内容不同的谱面',
+  'toolbar.showAllInstalled': '查看全部已安装',
+  'toolbar.showAllDifferent': '查看全部不同谱面',
 
   // Pagination & Empty Stage
   'pager.perPage': '每页显示',

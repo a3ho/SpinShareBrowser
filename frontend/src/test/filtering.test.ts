@@ -173,4 +173,53 @@ describe('computeFilteredResults', () => {
     });
     expect(res.filtered.map((c) => c.id)).toEqual([102]);
   });
+
+  it('counts installed charts hidden by top-level base criteria and clears when expanded to all', () => {
+    const presence = {
+      spinshare_aaaa1111: 'installed' as const,
+      spinshare_bbbb2222: 'missing' as const,
+      spinshare_cccc3333: 'installed' as const,
+    };
+    const restricted = computeFilteredResults(charts, {
+      ...baseCtx,
+      criteria: {
+        difficulties: [4],
+        minRating: 0,
+        maxRating: 55,
+        datePreset: 'custom',
+        dateFrom: '2026-01-01',
+        dateTo: '2026-12-31',
+      },
+      installFilter: 'installed',
+      presenceMap: presence,
+    });
+    expect(restricted.filtered.map((c) => c.id)).toEqual([101]);
+    // Chart 103 is installed but excluded by date & rating criteria
+    expect(restricted.hiddenInstallByBaseCriteria).toBe(1);
+
+    const broadened = computeFilteredResults(charts, {
+      ...baseCtx,
+      criteria: {
+        difficulties: [0, 1, 2, 3, 4, 5],
+        minRating: 0,
+        maxRating: 999,
+        datePreset: 'all',
+        dateFrom: '',
+        dateTo: '',
+      },
+      installFilter: 'installed',
+      presenceMap: presence,
+    });
+    expect(broadened.filtered.map((c) => c.id)).toEqual([103, 101]);
+    expect(broadened.hiddenInstallByBaseCriteria).toBe(0);
+
+    // Must be 0 for 'all' and 'uninstalled' modes
+    const uninstalled = computeFilteredResults(charts, {
+      ...baseCtx,
+      criteria: { ...baseCtx.criteria, datePreset: 'custom', dateFrom: '2026-01-01', dateTo: '2026-12-31' },
+      installFilter: 'uninstalled',
+      presenceMap: presence,
+    });
+    expect(uninstalled.hiddenInstallByBaseCriteria).toBe(0);
+  });
 });

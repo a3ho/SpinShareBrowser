@@ -116,6 +116,15 @@ export function matchesInstallFilter(
   return true;
 }
 
+export function isBroadestBaseCriteria(criteria: BaseCriteria): boolean {
+  return (
+    criteria.difficulties.length >= 6 &&
+    criteria.minRating === 0 &&
+    criteria.maxRating >= 999 &&
+    criteria.datePreset === 'all'
+  );
+}
+
 export function computeFilteredResults(
   charts: ChartItem[],
   ctx: FilterContext,
@@ -124,9 +133,30 @@ export function computeFilteredResults(
   filtered: ChartItem[];
   tagCandidates: TagCandidate[];
   unknownExcluded: number;
+  hiddenInstallByBaseCriteria: number;
 } {
   const baseMatched = filterBaseCriteria(charts, ctx.criteria);
   const normQuery = normalizeSearchText(ctx.searchQuery);
+
+  let hiddenInstallByBaseCriteria = 0;
+  if (
+    (ctx.installFilter === 'installed' || ctx.installFilter === 'different') &&
+    !isBroadestBaseCriteria(ctx.criteria)
+  ) {
+    let totalMatching = 0;
+    for (const ch of charts) {
+      if (matchesInstallFilter(ch, ctx.installFilter, ctx.presenceMap)) {
+        totalMatching++;
+      }
+    }
+    let baseMatching = 0;
+    for (const ch of baseMatched) {
+      if (matchesInstallFilter(ch, ctx.installFilter, ctx.presenceMap)) {
+        baseMatching++;
+      }
+    }
+    hiddenInstallByBaseCriteria = Math.max(0, totalMatching - baseMatching);
+  }
 
   // Apply search + install filter first (before tags) so we can compute AND tag counts accurately.
   const preTag: ChartItem[] = [];
@@ -220,7 +250,7 @@ export function computeFilteredResults(
     return b.id - a.id;
   });
 
-  return { baseMatched, filtered, tagCandidates, unknownExcluded };
+  return { baseMatched, filtered, tagCandidates, unknownExcluded, hiddenInstallByBaseCriteria };
 }
 
 export function canSearchUsers(query: string): boolean {

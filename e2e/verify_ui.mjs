@@ -457,6 +457,7 @@ async function run() {
   const browser = await chromium.launch({
     channel: 'msedge',
     headless: true,
+    ignoreDefaultArgs: ['--hide-scrollbars'],
     args: ['--disable-gpu', '--no-first-run', '--disable-extensions'],
   });
 
@@ -657,10 +658,58 @@ async function run() {
       await assertLayoutAndA11y(page, `${lang}@reviews-expanded`);
       await reviewSwitch.click();
 
-      // Open Settings modal and check a11y + zero title
+      // Zero horizontal layout shift check when Radix Select / Dialog locks scroll:
+      // html keeps a permanent scrollbar gutter, so opening ChoiceSelect or SettingsDialog must not shift main/body.
+      const measureMain = () =>
+        page.evaluate(() => {
+          const main = document.querySelector('main');
+          const mr = main?.getBoundingClientRect();
+          const br = document.body.getBoundingClientRect();
+          const cs = window.getComputedStyle(document.body);
+          return {
+            mainLeft: mr?.left ?? 0,
+            mainWidth: mr?.width ?? 0,
+            bodyWidth: br.width,
+            bodyMarginRight: cs.marginRight,
+            bodyPaddingRight: cs.paddingRight,
+          };
+        });
+      const baseGeom = await measureMain();
+      const selectNames = lang === 'en'
+        ? ['Upload date', 'Install status', 'Sort by', 'Order']
+        : ['上传日期', '安装状态', '排序依据', '排序方向'];
+      for (const selName of selectNames) {
+        const trigger = page.getByRole('combobox', { name: selName });
+        await trigger.click();
+        await page.waitForSelector('[role="listbox"]', { state: 'visible', timeout: 3000 });
+        const openGeom = await measureMain();
+        if (
+          Math.abs(openGeom.mainLeft - baseGeom.mainLeft) > 0.1 ||
+          Math.abs(openGeom.mainWidth - baseGeom.mainWidth) > 0.1 ||
+          Math.abs(openGeom.bodyWidth - baseGeom.bodyWidth) > 0.1
+        ) {
+          throw new Error(
+            `[${lang}@select-shift:${selName}] page shifted when select opened: before=${JSON.stringify(baseGeom)} after=${JSON.stringify(openGeom)}`,
+          );
+        }
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('[role="listbox"]', { state: 'hidden', timeout: 3000 });
+      }
+
+      // Open Settings modal and check a11y + zero title + zero layout shift
       const settingsLabel = lang === 'en' ? 'Settings' : '设置';
       await page.getByRole('button', { name: settingsLabel }).click();
       await page.waitForSelector('text=SpinShare Browser v3.0.0');
+      const dialogGeom = await measureMain();
+      if (
+        Math.abs(dialogGeom.mainLeft - baseGeom.mainLeft) > 0.1 ||
+        Math.abs(dialogGeom.mainWidth - baseGeom.mainWidth) > 0.1 ||
+        Math.abs(dialogGeom.bodyWidth - baseGeom.bodyWidth) > 0.1
+      ) {
+        throw new Error(
+          `[${lang}@dialog-shift:settings] page shifted when dialog opened: before=${JSON.stringify(baseGeom)} after=${JSON.stringify(dialogGeom)}`,
+        );
+      }
       await assertLayoutAndA11y(page, `${lang}@settings-open`);
       if (screenshotDir && lang === 'zh-CN') {
         await page.screenshot({

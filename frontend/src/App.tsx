@@ -113,7 +113,7 @@ export function App() {
   modalOpenRef.current = modalOpen;
 
   // Compute filtered & sorted chart results reactively from local cache only (zero network scraping).
-  const { filtered, tagCandidates, unknownExcluded } = useMemo(
+  const { filtered, tagCandidates, unknownExcluded, hiddenInstallByBaseCriteria } = useMemo(
     () =>
       computeFilteredResults(charts, {
         criteria: applied,
@@ -423,6 +423,7 @@ export function App() {
               totalResults={filtered.length}
               tagCandidates={tagCandidates}
               unknownExcluded={unknownExcluded}
+              hiddenInstallByBaseCriteria={hiddenInstallByBaseCriteria}
             />
             <ChartList charts={filtered} />
           </>

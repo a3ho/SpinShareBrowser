@@ -379,6 +379,42 @@
     color: var(--error);
   }
 
+  .installHiddenBanner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 14px;
+    padding: 9px 14px;
+    border-radius: var(--radius-control);
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    font-size: var(--type-control);
+    color: var(--text-secondary);
+  }
+
+  .showAllInstalledBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 30px;
+    padding: 4px 12px;
+    border-radius: var(--radius-control);
+    background: var(--pink-soft);
+    border: 1px solid #eb5ba144;
+    color: var(--pink-tag-text);
+    font-size: var(--type-control);
+    font-weight: var(--weight-semibold);
+    white-space: nowrap;
+    transition: background var(--motion-feedback) var(--ease-standard),
+      color var(--motion-feedback) var(--ease-standard);
+  }
+
+  .showAllInstalledBtn:hover {
+    background: #eb5ba133;
+    color: #fff;
+  }
+
   @media (max-width: 680px) {
     .searchField,
     .addTagBtn {

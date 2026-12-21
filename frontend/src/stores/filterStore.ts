@@ -71,6 +71,7 @@ interface FilterStoreState {
   differsFromDefaults: () => boolean;
   applyFilters: () => boolean;
   resetFilters: () => void;
+  expandBaseCriteriaToAll: () => void;
 
   // Search, Tags, Sort, Paging
   setSearchQuery: (q: string) => void;
@@ -230,6 +231,25 @@ export const useFilterStore = create<FilterStoreState>((set, get) => ({
       page: 1,
       visibleCount: 20,
     }),
+
+  expandBaseCriteriaToAll: () => {
+    const broadest: BaseCriteria = {
+      difficulties: [0, 1, 2, 3, 4, 5],
+      minRating: 0,
+      maxRating: 999,
+      datePreset: 'all',
+      dateFrom: '',
+      dateTo: '',
+    };
+    set({
+      draft: { ...broadest, difficulties: [...broadest.difficulties] },
+      applied: { ...broadest, difficulties: [...broadest.difficulties] },
+      hasApplied: true,
+      validationError: null,
+      page: 1,
+      visibleCount: 20,
+    });
+  },
 
   setSearchQuery: (q) => set({ searchQuery: q, page: 1, visibleCount: 20 }),
 

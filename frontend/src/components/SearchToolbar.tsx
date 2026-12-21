@@ -19,12 +19,14 @@ interface SearchToolbarProps {
   totalResults: number;
   tagCandidates: TagCandidate[];
   unknownExcluded: number;
+  hiddenInstallByBaseCriteria: number;
 }
 
 export const SearchToolbar: React.FC<SearchToolbarProps> = ({
   totalResults,
   tagCandidates,
   unknownExcluded,
+  hiddenInstallByBaseCriteria,
 }) => {
   const t = useT();
   const exiting = useAppStore((s) => s.exiting);
@@ -49,6 +51,7 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
   const setSortBy = useFilterStore((s) => s.setSortBy);
   const setSortDir = useFilterStore((s) => s.setSortDir);
   const setExpandAllReviews = useFilterStore((s) => s.setExpandAllReviews);
+  const expandBaseCriteriaToAll = useFilterStore((s) => s.expandBaseCriteriaToAll);
   const searchUploadersIfNeeded = useFilterStore((s) => s.searchUploadersIfNeeded);
 
   const indexing = useInstallStore((s) => s.indexing);
@@ -399,6 +402,26 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
               </button>
             </>
           )}
+        </div>
+      )}
+
+      {!indexing && !indexError && hiddenInstallByBaseCriteria > 0 && (
+        <div className={styles.installHiddenBanner} role="status" data-testid="install-hidden-banner">
+          <span className="tabular-nums">
+            {installFilter === 'different'
+              ? t('toolbar.differentHiddenByFilters', { count: hiddenInstallByBaseCriteria })
+              : t('toolbar.installHiddenByFilters', { count: hiddenInstallByBaseCriteria })}
+          </span>
+          <button
+            type="button"
+            className={styles.showAllInstalledBtn}
+            data-testid="show-all-installed-btn"
+            onClick={expandBaseCriteriaToAll}
+          >
+            {installFilter === 'different'
+              ? t('toolbar.showAllDifferent')
+              : t('toolbar.showAllInstalled')}
+          </button>
         </div>
       )}
     </div>
