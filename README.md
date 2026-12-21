@@ -6,7 +6,7 @@ A third-party Windows desktop app for browsing, previewing, installing, and mana
 
 ![Browse and manage local SpinShare charts](docs/images/overview-en.png)
 
-## Version 3.0.1
+## Version 3.0.2
 
 Screenshots show the current interface with isolated example data.
 
@@ -33,7 +33,7 @@ Screenshots show the current interface with isolated example data.
 
 **[Download for Windows](https://github.com/a3ho/SpinShareBrowser/releases/latest)**
 
-1. On the release page, download `SpinShareBrowser-3.0.1-windows-x64-setup.exe` under **Assets**. Source archives are for building the app.
+1. On the release page, download `SpinShareBrowser-3.0.2-windows-x64-setup.exe` under **Assets**. Source archives are for building the app.
 2. Run the installer and follow Setup. It installs for your Windows account, adds a Start Menu entry, and offers a desktop shortcut.
 
 Requires **Windows 10 version 1903 or later, or Windows 11 (x64)**. No `.NET Framework` or Python installation is required.

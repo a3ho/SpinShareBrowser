@@ -144,3 +144,53 @@ func TestRuntimeV1AndV2Parsing(t *testing.T) {
 		t.Fatalf("expected ErrInvalidRuntime for bad legacy token, got %v", err)
 	}
 }
+
+func TestOfflineCustomDirectoryDoesNotBlockParseOrStartup(t *testing.T) {
+	// Pick a drive letter that does not exist on the host to simulate an unplugged external drive.
+	offlineDrive := ""
+	for letter := 'Z'; letter >= 'D'; letter-- {
+		cand := string(letter) + `:\`
+		if _, err := os.Stat(cand); os.IsNotExist(err) {
+			offlineDrive = string(letter) + `:\UnpluggedDrive\SpinRhythmCharts`
+			break
+		}
+	}
+	if offlineDrive == "" {
+		t.Skip("all drive letters D..Z appear mounted")
+	}
+
+	rev := strings.Repeat("f", 32)
+	cfgJSON := `{"schemaVersion":2,"customDirectory":"` + strings.ReplaceAll(offlineDrive, `\`, `\\`) + `","revision":"` + rev + `","language":"zh-CN","closeBehavior":"ask"}` + "\n"
+
+	// ParseConfigBytes must only validate syntax so unplugged drives never block load/uninstall.
+	parsed, err := ParseConfigBytes([]byte(cfgJSON))
+	if err != nil {
+		t.Fatalf("ParseConfigBytes rejected offline customDirectory: %v", err)
+	}
+	if parsed.CustomDirectory == nil || *parsed.CustomDirectory != offlineDrive {
+		t.Fatalf("parsed.CustomDirectory = %v, want %q", parsed.CustomDirectory, offlineDrive)
+	}
+
+	// NewStore must also boot cleanly with the offline customDirectory preserved.
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "State")
+	gameDir := filepath.Join(root, "GameCustom")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, ConfigFileName), []byte(cfgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(stateDir, "", gameDir)
+	if err != nil {
+		t.Fatalf("NewStore failed with offline customDirectory: %v", err)
+	}
+	if got := store.TargetDir(); got != offlineDrive {
+		t.Fatalf("TargetDir = %q, want %q", got, offlineDrive)
+	}
+
+	// Real-time operation guard (ValidateTarget) must still reject the unplugged drive.
+	if _, err := store.ValidateTarget(offlineDrive); err == nil {
+		t.Fatal("expected ValidateTarget to reject unplugged drive on real operation")
+	}
+}

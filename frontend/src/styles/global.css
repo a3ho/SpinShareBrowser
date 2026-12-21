@@ -70,10 +70,6 @@
     scrollbar-gutter: stable;
   }
 
-  html.tag-viewport-update {
-    overflow-anchor: none;
-  }
-
   body {
     min-height: 100dvh;
     background: var(--bg);
@@ -92,9 +88,13 @@
     color: #fff;
   }
 
-  :focus,
-  :focus-visible {
+  :focus:not(:focus-visible) {
     outline: none;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
   }
 
   /* Custom dark scrollbar matching DESIGN.md */

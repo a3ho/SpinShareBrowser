@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { getBridge, type PickedFileHandle, type UploadOptions } from '../lib/bridge';
 import { IconClose } from '../lib/icons';
@@ -13,10 +13,7 @@ export const UploadDialog: React.FC = () => {
   const open = useAppStore((s) => s.uploadOpen);
   const setOpen = useAppStore((s) => s.setUploadOpen);
 
-  const [options, setOptions] = useState<UploadOptions>({
-    dlc: [{ value: 0, label: 'None' }],
-    publication: [{ value: 0, label: 'Public' }],
-  });
+  const [remoteOptions, setRemoteOptions] = useState<UploadOptions | null>(null);
   const [picked, setPicked] = useState<PickedFileHandle | null>(null);
   const [description, setDescription] = useState('');
   const [tags, setTags] = useState('');
@@ -27,21 +24,46 @@ export const UploadDialog: React.FC = () => {
   const [error, setError] = useState('');
   const [successId, setSuccessId] = useState<number | null>(null);
 
+  const options = useMemo<UploadOptions>(() => {
+    const fallbackDlc = [{ value: 0, label: t('upload.optNone') }];
+    const fallbackPub = [{ value: 0, label: t('upload.optPublic') }];
+    return {
+      dlc: remoteOptions?.dlc?.length ? remoteOptions.dlc : fallbackDlc,
+      publication: remoteOptions?.publication?.length ? remoteOptions.publication : fallbackPub,
+    };
+  }, [remoteOptions, t]);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPicked(null);
+      setDescription('');
+      setTags('');
+      setDlc(0);
+      setPublicationStatus(0);
+      setIsExplicit(false);
+      setError('');
+      setSuccessId(null);
+      return;
+    }
+    let cancelled = false;
     setError('');
     setSuccessId(null);
     void getBridge()
       .getUploadOptions()
       .then((opts) => {
+        if (cancelled) return;
         if (opts.dlc?.length || opts.publication?.length) {
-          setOptions(opts);
+          setRemoteOptions(opts);
         }
       })
       .catch((err: unknown) => {
+        if (cancelled) return;
         const msg = handleUpstreamError(err, locale, 'upload.errFailed');
         setError(msg);
       });
+    return () => {
+      cancelled = true;
+    };
   }, [open, locale]);
 
   const handlePickZip = async () => {
@@ -92,6 +114,7 @@ export const UploadDialog: React.FC = () => {
         <Dialog.Overlay className={styles.overlay} />
         <Dialog.Content
           className={styles.dialog}
+          aria-describedby={undefined}
           data-testid="upload-dialog"
           onCloseAutoFocus={(e) => e.preventDefault()}
         >
@@ -99,7 +122,7 @@ export const UploadDialog: React.FC = () => {
             <Dialog.Title className={styles.title}>{t('upload.title')}</Dialog.Title>
             {!uploading && (
               <Dialog.Close asChild>
-                <button type="button" className={styles.closeBtn} aria-label={t('overlay.close')}>
+                <button type="button" className={styles.closeBtn} aria-label={t('dialog.close')}>
                   <IconClose size={15} />
                 </button>
               </Dialog.Close>
@@ -136,6 +159,7 @@ export const UploadDialog: React.FC = () => {
                 maxLength={4000}
                 className={styles.textarea}
                 value={description}
+                disabled={uploading}
                 onChange={(e) => setDescription(e.target.value)}
               />
             </div>
@@ -150,6 +174,7 @@ export const UploadDialog: React.FC = () => {
                 maxLength={200}
                 className={styles.input}
                 value={tags}
+                disabled={uploading}
                 onChange={(e) => setTags(e.target.value)}
               />
             </div>
@@ -162,6 +187,7 @@ export const UploadDialog: React.FC = () => {
                   onValueChange={(v) => setDlc(Number(v))}
                   options={options.dlc.map((o) => ({ value: String(o.value), label: o.label }))}
                   ariaLabel={t('upload.dlc')}
+                  disabled={uploading}
                 />
               </div>
 
@@ -175,6 +201,7 @@ export const UploadDialog: React.FC = () => {
                     label: o.label,
                   }))}
                   ariaLabel={t('upload.publication')}
+                  disabled={uploading}
                 />
               </div>
             </div>
@@ -183,6 +210,7 @@ export const UploadDialog: React.FC = () => {
               <input
                 type="checkbox"
                 checked={isExplicit}
+                disabled={uploading}
                 onChange={(e) => setIsExplicit(e.target.checked)}
               />
               <span>{t('upload.explicit')}</span>

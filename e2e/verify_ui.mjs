@@ -60,6 +60,37 @@ function startStaticServer(rootDir) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const urlPath = (req.url || '/').split('?')[0];
+      if (/^\/media\/preview\/[a-f0-9]{48}$/i.test(urlPath)) {
+        const total = SILENT_WAV.length;
+        const range = req.headers.range;
+        if (range) {
+          const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+          if (m) {
+            const start = Math.min(total - 1, Number(m[1]));
+            const end = m[2] ? Math.min(total - 1, Number(m[2])) : total - 1;
+            const chunk = SILENT_WAV.subarray(start, end + 1);
+            res.writeHead(206, {
+              'Content-Type': 'audio/wav',
+              'Accept-Ranges': 'bytes',
+              'Content-Range': `bytes ${start}-${end}/${total}`,
+              'Content-Length': String(chunk.length),
+            });
+            if (req.method === 'HEAD') {
+              res.end();
+              return;
+            }
+            res.end(chunk);
+            return;
+          }
+        }
+        res.writeHead(200, {
+          'Content-Type': 'audio/wav',
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(total),
+        });
+        res.end(req.method === 'HEAD' ? undefined : SILENT_WAV);
+        return;
+      }
       if (urlPath.startsWith('/media/preview/')) {
         res.writeHead(404);
         res.end();
@@ -125,6 +156,8 @@ function buildMockInitScript(initialLang, connected, loginPromptDismissed = true
     const d1 = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
     const d2 = new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10);
     const d3 = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);
+    const d60 = new Date(Date.now() - 60 * 86400000).toISOString().slice(0, 10);
+    const md5For = (n) => (String(n) + 'a1b2c3d4e5f60718293a4b5c6d7e8f90').slice(0, 32);
 
     const sampleCharts = [
       {
@@ -135,7 +168,7 @@ function buildMockInitScript(initialLang, connected, loginPromptDismissed = true
         charter: 'NovaChart',
         uploader: 42,
         fileReference: 'spinshare_0001aaaa',
-        updateHash: 'hash1001',
+        updateHash: md5For(1001),
         uploadDate: today + 'T09:30:00Z',
         views: 4280,
         downloads: 1640,
@@ -144,8 +177,15 @@ function buildMockInitScript(initialLang, connected, loginPromptDismissed = true
         hasHardDifficulty: true, hardDifficulty: 28,
         hasExtremeDifficulty: true, expertDifficulty: 39,
         hasXDDifficulty: true, XDDifficulty: 52,
-        tags: ['Electronic', 'Synthwave', 'Tech', 'Stream', 'Featured', 'Dance'],
-        description: 'Fast-paced neon synthwave chart featuring smooth spin transitions, rhythmic taps, and balanced crossover patterns across all five difficulties.',
+        tags: ['Electronic', 'Synthwave', 'Tech', 'Stream', 'Featured', 'Dance', 'Arcade', 'Flow'],
+        description:
+          'Fast-paced neon synthwave chart featuring smooth spin transitions, rhythmic taps, and balanced crossover patterns across all five difficulties.\\n' +
+          'Line 2: Carefully timed wheel flicks follow the lead arpeggio through the intro and build-up.\\n' +
+          'Line 3: Mid-song chorus introduces alternating beat holds paired with clean color swaps.\\n' +
+          'Line 4: Bridge cools down with relaxed groove slides before ramping into the final drop.\\n' +
+          'Line 5: Final drop tests endurance and sightreading consistency with crisp syncopated rhythms.\\n' +
+          'Line 6: Tested extensively on both wheel controllers and mouse/keyboard setups for fairness.\\n' +
+          'Line 7: Huge thanks to all playtesters who gave timing and lighting feedback during beta.',
       },
       {
         id: 1002,
@@ -155,7 +195,7 @@ function buildMockInitScript(initialLang, connected, loginPromptDismissed = true
         charter: 'Sora',
         uploader: 43,
         fileReference: 'spinshare_0002bbbb',
-        updateHash: 'hash1002',
+        updateHash: md5For(1002),
         uploadDate: d1 + 'T14:20:00Z',
         views: 2910,
         downloads: 1120,
@@ -173,7 +213,7 @@ function buildMockInitScript(initialLang, connected, loginPromptDismissed = true
         charter: 'Kaze',
         uploader: 44,
         fileReference: 'spinshare_0003cccc',
-        updateHash: 'hash1003',
+        updateHash: md5For(1003),
         uploadDate: d2 + 'T18:05:00Z',
         views: 6150,
         downloads: 2490,
@@ -190,7 +230,7 @@ function buildMockInitScript(initialLang, connected, loginPromptDismissed = true
         charter: 'Mira',
         uploader: 45,
         fileReference: 'spinshare_0004dddd',
-        updateHash: 'hash1004',
+        updateHash: md5For(1004),
         uploadDate: d3 + 'T11:00:00Z',
         views: 1890,
         downloads: 640,
@@ -209,7 +249,7 @@ function buildMockInitScript(initialLang, connected, loginPromptDismissed = true
         charter: 'NovaChart',
         uploader: 42,
         fileReference: 'spinshare_0005eeee',
-        updateHash: 'hash1005',
+        updateHash: md5For(1005),
         uploadDate: d3 + 'T07:10:00Z',
         views: 980,
         downloads: 410,
@@ -219,7 +259,76 @@ function buildMockInitScript(initialLang, connected, loginPromptDismissed = true
         tags: ['Melodic', 'Synthwave'],
         description: 'Uplifting progressive track ideal for sightreading.',
       },
+      {
+        id: 1020,
+        title: 'Legacy Classic Installed',
+        subtitle: '',
+        artist: 'Retro Wave',
+        charter: 'NovaChart',
+        uploader: 42,
+        fileReference: 'spinshare_0020aaaa',
+        updateHash: md5For(1020),
+        uploadDate: d60 + 'T09:00:00Z',
+        views: 3100,
+        downloads: 900,
+        hasXDDifficulty: true, XDDifficulty: 40,
+        tags: ['Synthwave', 'Classic'],
+        description: 'Older installed chart hidden by the default 7-day filter.',
+      },
+      {
+        id: 1021,
+        title: 'Legacy Modified Chart',
+        subtitle: '',
+        artist: 'Delta Sound',
+        charter: 'Kaze',
+        uploader: 44,
+        fileReference: 'spinshare_0021bbbb',
+        updateHash: md5For(1021),
+        uploadDate: d60 + 'T08:00:00Z',
+        views: 2200,
+        downloads: 700,
+        hasXDDifficulty: true, XDDifficulty: 47,
+        tags: ['Tech', 'Classic'],
+        description: 'Older chart whose local file differs from the current SpinShare version.',
+      },
+      {
+        id: 1022,
+        title: 'Legacy Easy Only',
+        subtitle: '',
+        artist: 'Calm Keys',
+        charter: 'Sora',
+        uploader: 43,
+        fileReference: 'spinshare_0022cccc',
+        updateHash: md5For(1022),
+        uploadDate: d60 + 'T07:00:00Z',
+        views: 1500,
+        downloads: 520,
+        hasEasyDifficulty: true, easyDifficulty: 9,
+        hasNormalDifficulty: true, normalDifficulty: 15,
+        tags: ['Chill'],
+        description: 'Installed chart without XD/RemiXD difficulty.',
+      },
     ];
+    for (let idx = 1006; idx <= 1023; idx++) {
+      if (idx >= 1020 && idx <= 1022) continue;
+      const hex = idx.toString(16).padStart(4, '0');
+      sampleCharts.push({
+        id: idx,
+        title: 'Extra Pulse ' + idx,
+        subtitle: '',
+        artist: 'Studio ' + (idx % 5),
+        charter: 'Charter' + (idx % 4),
+        uploader: 42,
+        fileReference: 'spinshare_' + hex + 'ffff',
+        updateHash: md5For(idx),
+        uploadDate: d3 + 'T05:00:00Z',
+        views: 400 + idx,
+        downloads: 100 + idx,
+        hasXDDifficulty: true, XDDifficulty: 30 + (idx % 20),
+        tags: ['Electronic'],
+        description: 'Extra pagination sample chart.',
+      });
+    }
 
     const playlists = [
       { id: 501, title: 'Warmup Essentials', songs: 2, cover: '' },
@@ -252,11 +361,18 @@ function buildMockInitScript(initialLang, connected, loginPromptDismissed = true
       : { connected: false, userId: 0, username: '', loginActive: false, webLoginActive: false, autoRenewEnabled: false, autoRenewing: false, savedUsername: '', needsReauth: false };
 
     const activeJobs = [];
+    const localDisk = new Map([
+      ['spinshare_0002bbbb', md5For(1002)],
+      ['spinshare_0003cccc', 'deadbeefdeadbeefdeadbeefdeadbeef'],
+      ['spinshare_0020aaaa', md5For(1020)],
+      ['spinshare_0021bbbb', 'cafebabecafebabecafebabecafebabe'],
+      ['spinshare_0022cccc', md5For(1022)],
+    ]);
 
     window.__SPINSHARE_E2E_EMIT__ = emit;
     window.__SPINSHARE_MOCK__ = {
       getBootstrap: async () => ({
-        version: '3.0.1',
+        version: '3.0.2',
         config: { ...cfg },
         targetDir: 'C:\\\\Users\\\\Player\\\\AppData\\\\LocalLow\\\\Super Spin Digital\\\\Spin Rhythm XD\\\\Custom',
         defaultGameDir: 'C:\\\\Users\\\\Player\\\\AppData\\\\LocalLow\\\\Super Spin Digital\\\\Spin Rhythm XD\\\\Custom',
@@ -284,7 +400,15 @@ function buildMockInitScript(initialLang, connected, loginPromptDismissed = true
       confirmInstallDirectory: async () => { cfg = { ...cfg, installDirectoryConfirmed: true }; return { ...cfg }; },
       windowAction: async () => {},
       getWindowState: async () => ({ customChrome: true, visible: true, maximized: false, minimized: false }),
-      resolveDialog: async () => {},
+      resolveDialog: async (id, action) => {
+        if (id === 'dlg-close-busy' && action === 'exit' && activeJobs.length > 0) {
+          const next = { id: 'dlg-exit-busy', kind: 'exit', activeJobs: activeJobs.length, message: '' };
+          emit('app:dialog', next);
+          return next;
+        }
+        emit('app:dialog', null);
+        return null;
+      },
       openExternalURL: async () => {},
       getCatalog: async () => ({
         status: {
@@ -317,15 +441,41 @@ function buildMockInitScript(initialLang, connected, loginPromptDismissed = true
         return job;
       },
       getActivity: async () => ({ activeJobs: activeJobs.length, exiting: false, jobs: [...activeJobs] }),
-      checkInstallations: async (_rev, reqs) => reqs.map((r) => ({ songId: r.songId, installed: 'installed', localHash: r.updateHash })),
-      indexInstallations: async () => ({
-        settingsRevision: cfg.revision,
-        installations: [
-          { fileReference: 'spinshare_0002bbbb', updateHash: 'hash1002' },
-          { fileReference: 'spinshare_0003cccc', updateHash: 'modified_local_hash' },
-        ],
-      }),
-      deleteChart: async (_rev, songId) => ({ settingsRevision: cfg.revision, songId, deleted: true, filesDeleted: 2 }),
+      checkInstallations: async (_rev, reqs) =>
+        reqs.map((r) => {
+          const ref = r.fileReference.toLowerCase();
+          const h = localDisk.get(ref);
+          if (!h) return { songId: r.songId, installed: 'missing', localHash: '' };
+          return {
+            songId: r.songId,
+            installed: h === r.updateHash.toLowerCase() ? 'installed' : 'different',
+            localHash: h,
+          };
+        }),
+      indexInstallations: async () => {
+        // Realistic scan latency so transient layout-shift regressions cannot hide behind 0ms mocks.
+        await new Promise((r) => setTimeout(r, 80));
+        return {
+          settingsRevision: cfg.revision,
+          installations: Array.from(localDisk.entries()).map(([fileReference, updateHash]) => ({
+            fileReference,
+            updateHash,
+          })),
+        };
+      },
+      deleteChart: async (_rev, songId, fileReference, expectedHash) => {
+        const ref = String(fileReference || '').toLowerCase();
+        const want = String(expectedHash || '').toLowerCase();
+        if (!/^[a-f0-9]{32}$/.test(want)) {
+          throw new Error('invalid_request: expected 32-hex MD5');
+        }
+        const actual = localDisk.get(ref);
+        if (!actual || actual !== want) {
+          throw new Error('installation_changed: local chart hash mismatch');
+        }
+        localDisk.delete(ref);
+        return { settingsRevision: cfg.revision, songId, deleted: true, filesDeleted: 2 };
+      },
       runAutoUpdate: async () => ({ checked: 2, queued: 0, skippedModified: 1 }),
       resolvePreviewAudio: async () => ({ url: '/media/preview/' + 'a'.repeat(48) }),
       getSessionStatus: async () => ({ ...sessionState }),
@@ -477,8 +627,13 @@ async function run() {
       await ctx.addInitScript(buildMockInitScript(lang, true));
       const page = await ctx.newPage();
       page.on('pageerror', (e) => errors.push(`[${lang}] pageerror: ${e.message}`));
+      let allowExpected404 = false;
       page.on('console', (msg) => {
-        if (msg.type() === 'error') errors.push(`[${lang}] console.error: ${msg.text()}`);
+        if (msg.type() === 'error') {
+          const txt = msg.text();
+          if (allowExpected404 && txt.includes('status of 404 (Not Found)')) return;
+          errors.push(`[${lang}] console.error: ${txt}`);
+        }
       });
 
       // Serve deterministic local SVG covers for isolated example charts (zero external network traffic).
@@ -491,6 +646,10 @@ async function run() {
       };
       await page.route('https://**/*', (route) => {
         const reqUrl = route.request().url();
+        // Force song 1004 (Monstercat DLC) to exercise 3-tier local /media/preview/ 206 Range fallback!
+        if (/\/uploads\/audio\/spinshare_0004dddd_0\.(ogg|mp3)$/i.test(reqUrl)) {
+          return route.fulfill({ status: 404, body: '' });
+        }
         if (/\/uploads\/audio\/spinshare_[a-f0-9]+_0\.(ogg|mp3)$/i.test(reqUrl)) {
           return route.fulfill({
             status: 200,
@@ -500,8 +659,8 @@ async function run() {
           });
         }
         const match = reqUrl.match(/\/uploads\/thumbnail\/(spinshare_[a-f0-9]+)\.jpg$/i);
-        if (match && coverColors[match[1]]) {
-          const [c1, c2, lbl] = coverColors[match[1]];
+        if (match) {
+          const [c1, c2, lbl] = coverColors[match[1]] || ['#334155', '#6366f1', match[1].slice(-2).toUpperCase()];
           const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs><rect width="240" height="240" fill="url(#g)"/><circle cx="120" cy="120" r="56" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="6"/><text x="120" y="132" text-anchor="middle" fill="#ffffff" font-family="Segoe UI,sans-serif" font-size="38" font-weight="700">${lbl}</text></svg>`;
           return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: svg });
         }
@@ -510,8 +669,66 @@ async function run() {
 
       await page.goto(url, { waitUntil: 'networkidle' });
       await page.waitForSelector('text=Hypernova Drift', { timeout: 10000 });
-      // Wait for installation index check & proactive notification preload to settle
-      await page.waitForTimeout(250);
+      // Wait for installation index check (80ms simulated latency) & proactive notification preload to settle
+      await page.waitForTimeout(350);
+
+      // Guard 1: Verify real visible scrollbar gutter (>=8px) so scroll-lock shift assertions are never vacuously true!
+      const scrollbarWidth = await page.evaluate(() => window.innerWidth - document.documentElement.clientWidth);
+      if (scrollbarWidth < 8) {
+        throw new Error(`[${lang}@scrollbar] expected real visible scrollbar width >= 8px, got ${scrollbarWidth}px`);
+      }
+
+      // Guard 2: Frame-level ZERO layout-shift / CLS=0 check on repeated window:focus (tray click / Alt-Tab)!
+      const focusShift = await page.evaluate(async () => {
+        let cls = 0;
+        let obs;
+        try {
+          obs = new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) {
+              if (!entry.hadRecentInput) cls += entry.value;
+            }
+          });
+          obs.observe({ type: 'layout-shift', buffered: false });
+        } catch {}
+        const card = document.querySelector('article');
+        const header = document.querySelector('header');
+        const baseCard = card?.getBoundingClientRect();
+        const baseHeader = header?.getBoundingClientRect();
+        let maxDY = 0;
+        let maxDX = 0;
+        let sawFeedback = false;
+        window.__SPINSHARE_E2E_EMIT__('window:focus', true);
+        setTimeout(() => window.__SPINSHARE_E2E_EMIT__('window:focus', true), 40);
+        const start = performance.now();
+        await new Promise((resolve) => {
+          function tick() {
+            const c = document.querySelector('article')?.getBoundingClientRect();
+            const h = document.querySelector('header')?.getBoundingClientRect();
+            if (c && baseCard) {
+              maxDY = Math.max(maxDY, Math.abs(c.top - baseCard.top));
+              maxDX = Math.max(maxDX, Math.abs(c.left - baseCard.left));
+            }
+            if (h && baseHeader) {
+              maxDX = Math.max(maxDX, Math.abs(h.width - baseHeader.width));
+            }
+            if (document.querySelector('[role="status"]')?.textContent?.includes('核对') ||
+                document.querySelector('[role="status"]')?.textContent?.includes('Checking')) {
+              sawFeedback = true;
+            }
+            if (performance.now() - start < 240) {
+              requestAnimationFrame(tick);
+            } else {
+              resolve();
+            }
+          }
+          requestAnimationFrame(tick);
+        });
+        obs?.disconnect();
+        return { cls, maxDY, maxDX, sawFeedback };
+      });
+      if (focusShift.cls > 0.0001 || focusShift.maxDY > 0.5 || focusShift.maxDX > 0.5 || focusShift.sawFeedback) {
+        throw new Error(`[${lang}@window-focus-cls] layout shift detected on window:focus: ${JSON.stringify(focusShift)}`);
+      }
 
       // Proactive notifications: unread badge must appear automatically on startup without clicking the bell!
       await page.getByTestId('notifications-badge').waitFor({ state: 'visible', timeout: 5000 });
@@ -589,6 +806,78 @@ async function run() {
       if (await page.getByTestId('player-volume-popover').isVisible()) {
         throw new Error(`[${lang}@player-volume] volume popover stayed open after releasing outside`);
       }
+
+      // Guard 3: Narrow playing topbar zero-overflow & visible close button at 760px and 600px (MinWidth)!
+      for (const narrowW of [760, 600]) {
+        await page.setViewportSize({ width: narrowW, height: 760 });
+        await page.waitForTimeout(120);
+        await assertLayoutAndA11y(page, `${lang}@playing-${narrowW}x760`);
+        const closeLabel = lang === 'en' ? 'Close window' : '关闭窗口';
+        const closeBox = await page.getByRole('button', { name: closeLabel }).boundingBox();
+        if (!closeBox || closeBox.x + closeBox.width > narrowW + 1) {
+          throw new Error(`[${lang}@playing-${narrowW}] close button pushed outside viewport: ${JSON.stringify(closeBox)}`);
+        }
+      }
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.waitForTimeout(100);
+
+      // Guard 4: 3-tier local audio fallback (/media/preview/<48-hex> 206 Range) when CDN .ogg/.mp3 both 404!
+      allowExpected404 = true;
+      await page.getByTestId('play-btn-1004').click();
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="global-player"]')?.getAttribute('data-status') === 'playing',
+        { timeout: 5000 },
+      );
+      allowExpected404 = false;
+      // Switch back to 1001 for subsequent focus/space checks
+      await page.getByTestId('play-btn-1001').click();
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="global-player"]')?.getAttribute('data-status') === 'playing',
+        { timeout: 5000 },
+      );
+
+      // Guard 5: Virtual list expanded description must render ABOVE the next card (elementFromPoint hit check)!
+      const expandDescLabel = lang === 'en'
+        ? 'Read full description for Hypernova Drift'
+        : '阅读 Hypernova Drift 的完整作者说明';
+      const expandDescBtn = page.getByRole('button', { name: expandDescLabel });
+      if (await expandDescBtn.count() > 0) {
+        await expandDescBtn.first().click();
+        await page.waitForTimeout(100);
+        const hitOk = await page.evaluate(() => {
+          const expanded = document.querySelector('article [aria-expanded="true"]');
+          if (!expanded) return { ok: false, reason: 'no expanded element' };
+          const r = expanded.getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const cy = r.bottom - 10;
+          const hit = document.elementFromPoint(cx, cy);
+          return {
+            ok: Boolean(hit && (expanded.contains(hit) || hit === expanded)),
+            hitTag: hit?.tagName,
+            hitClass: hit?.className,
+          };
+        });
+        if (!hitOk.ok) {
+          throw new Error(`[${lang}@virtual-disclosure-zindex] expanded description occluded by next virtual card: ${JSON.stringify(hitOk)}`);
+        }
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(80);
+      }
+
+      // Guard 6: Selecting a tag and clicking Add Tag must open ONLY ONE tag listbox popover (never dual overlap)!
+      await page.getByTestId('add-tag-btn').click();
+      await page.waitForSelector('[role="listbox"] [role="option"]', { state: 'visible', timeout: 3000 });
+      await page.locator('[role="listbox"] [role="option"]').first().click();
+      await page.keyboard.press('Escape');
+      await page.getByTestId('selected-tags-bar').waitFor({ state: 'visible', timeout: 3000 });
+      await page.getByTestId('add-tag-btn').click();
+      await page.waitForTimeout(100);
+      const openTagListboxes = await page.locator('[role="listbox"]').count();
+      if (openTagListboxes !== 1) {
+        throw new Error(`[${lang}@dual-tag-popover] expected exactly 1 open tag listbox, got ${openTagListboxes}`);
+      }
+      await page.keyboard.press('Escape');
+      await page.getByTestId('selected-tags-bar').getByRole('button').last().click();
 
       // Desktop-native zero-focus-conflict check:
       // 1) Click a regular control (e.g., XD difficulty filter pill), confirm focus does NOT stick on it with an outline.
@@ -696,10 +985,10 @@ async function run() {
         await page.waitForSelector('[role="listbox"]', { state: 'hidden', timeout: 3000 });
       }
 
-      // Open Settings modal and check a11y + zero title + zero layout shift
+      // Open Settings modal and check a11y + zero title + zero layout shift + portal z-index hit!
       const settingsLabel = lang === 'en' ? 'Settings' : '设置';
       await page.getByRole('button', { name: settingsLabel }).click();
-      await page.waitForSelector('text=SpinShare Browser v3.0.1');
+      await page.waitForSelector('text=SpinShare Browser v3.0.2');
       const dialogGeom = await measureMain();
       if (
         Math.abs(dialogGeom.mainLeft - baseGeom.mainLeft) > 0.1 ||
@@ -710,6 +999,22 @@ async function run() {
           `[${lang}@dialog-shift:settings] page shifted when dialog opened: before=${JSON.stringify(baseGeom)} after=${JSON.stringify(dialogGeom)}`,
         );
       }
+      // Guard 7: Radix Select inside SettingsDialog must sit ABOVE modal overlay (elementFromPoint hit check)!
+      const settingsSelect = page.getByRole('dialog').getByRole('combobox').first();
+      await settingsSelect.click();
+      await page.waitForSelector('[role="listbox"]', { state: 'visible', timeout: 3000 });
+      const selectHit = await page.evaluate(() => {
+        const lb = document.querySelector('[role="listbox"]');
+        if (!lb) return { ok: false, reason: 'missing listbox' };
+        const r = lb.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { ok: Boolean(hit && lb.contains(hit)), hitTag: hit?.tagName, hitClass: hit?.className };
+      });
+      if (!selectHit.ok) {
+        throw new Error(`[${lang}@modal-select-zindex] Select inside SettingsDialog occluded by modal: ${JSON.stringify(selectHit)}`);
+      }
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[role="listbox"]', { state: 'hidden', timeout: 3000 });
       await assertLayoutAndA11y(page, `${lang}@settings-open`);
       if (screenshotDir && lang === 'zh-CN') {
         await page.screenshot({
@@ -719,6 +1024,32 @@ async function run() {
       }
       await page.keyboard.press('Escape');
 
+      // Guard 8: Installed-only filter -> hidden banner -> expand all -> delete 'different' chart with confirmation!
+      const installStatusLabel = lang === 'en' ? 'Install status' : '安装状态';
+      const installedOptLabel = lang === 'en' ? 'Installed only' : '仅已安装';
+      const differentOptLabel = lang === 'en' ? 'Local files differ' : '本地内容不同';
+      const allOptLabel = lang === 'en' ? 'All' : '全部';
+
+      await page.getByRole('combobox', { name: installStatusLabel }).click();
+      await page.getByRole('option', { name: installedOptLabel, exact: true }).click();
+      await page.getByTestId('install-hidden-banner').waitFor({ state: 'visible', timeout: 3000 });
+      await page.getByTestId('show-all-installed-btn').click();
+      await page.getByTestId('install-hidden-banner').waitFor({ state: 'hidden', timeout: 3000 });
+      await page.waitForSelector('text=Legacy Classic Installed', { timeout: 3000 });
+
+      await page.getByRole('combobox', { name: installStatusLabel }).click();
+      await page.getByRole('option', { name: differentOptLabel, exact: true }).click();
+      await page.waitForSelector('text=Legacy Modified Chart', { timeout: 3000 });
+      await page.getByTestId('delete-btn-1021').click();
+      await page.getByTestId('delete-different-dialog').waitFor({ state: 'visible', timeout: 3000 });
+      await page.getByTestId('confirm-delete-different-btn').click();
+      await page.getByTestId('delete-different-dialog').waitFor({ state: 'hidden', timeout: 3000 });
+      await page.locator('text=Legacy Modified Chart').waitFor({ state: 'hidden', timeout: 3000 });
+
+      // Reset filters back to defaults before subsequent install/profile/overlay flows
+      await page.getByTestId('reset-filters-btn').click();
+      await page.waitForSelector('text=Hypernova Drift', { timeout: 3000 });
+
       // First install triggers DirectoryConfirmDialog -> confirm -> QueueDock appears
       const installLabel = lang === 'en' ? 'Download and install' : '下载并安装';
       await page.getByRole('button', { name: installLabel }).first().click();
@@ -726,6 +1057,22 @@ async function run() {
       await page.getByRole('button', { name: confirmLabel }).click();
       await page.waitForTimeout(150);
       await assertLayoutAndA11y(page, `${lang}@queue-dock-active`);
+
+      // Guard 9: Host close dialog -> click Exit while downloads active must chain into Exit-Busy dialog (never swallowed)!
+      await page.evaluate(() => {
+        window.__SPINSHARE_E2E_EMIT__('app:dialog', {
+          id: 'dlg-close-busy',
+          kind: 'close',
+          activeJobs: 1,
+          message: '',
+        });
+      });
+      const quitBtnLabel = lang === 'en' ? 'Quit app' : '退出应用';
+      await page.getByRole('dialog').getByRole('button', { name: quitBtnLabel }).click();
+      const keepRunningLabel = lang === 'en' ? 'Keep running' : '保持运行';
+      await page.getByRole('dialog').getByRole('button', { name: keepRunningLabel }).waitFor({ state: 'visible', timeout: 3000 });
+      await page.getByRole('dialog').getByRole('button', { name: keepRunningLabel }).click();
+      await page.waitForTimeout(100);
 
       // Open UserProfileView via clicking charter/uploader link or account menu
       const accountLabel = lang === 'en' ? 'Account menu: NovaChart' : '账号菜单：NovaChart';
@@ -777,6 +1124,10 @@ async function run() {
       };
       await page.route('https://**/*', (route) => {
         const reqUrl = route.request().url();
+        // Force song 1004 (Monstercat DLC) to exercise 3-tier local /media/preview/ 206 Range fallback!
+        if (/\/uploads\/audio\/spinshare_0004dddd_0\.(ogg|mp3)$/i.test(reqUrl)) {
+          return route.fulfill({ status: 404, body: '' });
+        }
         if (/\/uploads\/audio\/spinshare_[a-f0-9]+_0\.(ogg|mp3)$/i.test(reqUrl)) {
           return route.fulfill({
             status: 200,
@@ -786,8 +1137,8 @@ async function run() {
           });
         }
         const match = reqUrl.match(/\/uploads\/thumbnail\/(spinshare_[a-f0-9]+)\.jpg$/i);
-        if (match && coverColors[match[1]]) {
-          const [c1, c2, lbl] = coverColors[match[1]];
+        if (match) {
+          const [c1, c2, lbl] = coverColors[match[1]] || ['#334155', '#6366f1', match[1].slice(-2).toUpperCase()];
           const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs><rect width="240" height="240" fill="url(#g)"/><circle cx="120" cy="120" r="56" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="6"/><text x="120" y="132" text-anchor="middle" fill="#ffffff" font-family="Segoe UI,sans-serif" font-size="38" font-weight="700">${lbl}</text></svg>`;
           return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: svg });
         }

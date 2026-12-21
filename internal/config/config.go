@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/a3ho/SpinShareBrowser/internal/fsguard"
@@ -459,13 +460,13 @@ func ParseConfigBytes(raw []byte) (Config, error) {
 		if err := json.Unmarshal(obj["customDirectory"], &dir); err != nil || dir == "" {
 			return Config{}, fmt.Errorf("%w: invalid customDirectory", ErrInvalidConfig)
 		}
-		clean, err := fsguard.ValidateDirectorySyntax(dir)
+		clean, err := validateCustomDirSyntaxOffline(dir)
 		if err != nil {
 			return Config{}, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
 		}
-		if err := fsguard.ValidateDirectory(clean); err != nil {
-			return Config{}, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
-		}
+		// Only validate pure path syntax at config-load / maintenance time so an unplugged
+		// external drive never blocks app startup or uninstallation. Real-time drive-type,
+		// disk & reparse-point safety is enforced by ValidateTarget at every operation site.
 		cfg.CustomDirectory = &clean
 	}
 	if v, ok := obj["language"]; ok {
@@ -658,6 +659,28 @@ func RemoveOwnRuntime(stateDir, instanceID string, pid int) {
 	if rt.InstanceID == instanceID && rt.PID == pid {
 		_ = os.Remove(filepath.Join(stateDir, RuntimeFileName))
 	}
+}
+
+func validateCustomDirSyntaxOffline(raw string) (string, error) {
+	clean, err := fsguard.ValidateDirectorySyntax(raw)
+	if err == nil {
+		return clean, nil
+	}
+	// fsguard.ValidateDirectorySyntax checks all syntax rules first and only queries
+	// GetDriveTypeW at the very end; if the drive is currently unplugged/offline,
+	// accept the already-validated syntax cleanly without touching the drive.
+	if !errors.Is(err, fsguard.ErrDisallowedDrive) {
+		return "", err
+	}
+	if len(raw) < 3 {
+		return "", err
+	}
+	anchor := strings.ToUpper(raw[:1]) + `:\`
+	parts := strings.FieldsFunc(raw[3:], func(r rune) bool { return r == '\\' || r == '/' })
+	if len(parts) == 0 {
+		return "", err
+	}
+	return anchor + strings.Join(parts, `\`), nil
 }
 
 func cloneConfig(c Config) Config {

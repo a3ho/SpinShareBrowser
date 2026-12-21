@@ -12,7 +12,7 @@ const (
 
 var (
 	mu      sync.RWMutex
-	current = "3.0.1"
+	current = "3.0.2"
 )
 
 // Init sets the runtime application version from the embedded VERSION file.

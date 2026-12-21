@@ -25,7 +25,6 @@ interface SearchToolbarProps {
 export const SearchToolbar: React.FC<SearchToolbarProps> = ({
   totalResults,
   tagCandidates,
-  unknownExcluded,
   hiddenInstallByBaseCriteria,
 }) => {
   const t = useT();
@@ -60,19 +59,45 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
   const refreshIndex = useInstallStore((s) => s.refreshIndex);
 
   const [localInput, setLocalInput] = useState(searchQuery);
-  const [tagPickerOpen, setTagPickerOpen] = useState(false);
+  const [tagPickerAnchor, setTagPickerAnchor] = useState<'none' | 'toolbar' | 'sticky'>('none');
   const [tagFilterInput, setTagFilterInput] = useState('');
   const [highlightedIdx, setHighlightedIdx] = useState(0);
   const debounceRef = useRef<number | null>(null);
+  const lastCommittedRef = useRef(searchQuery);
+  const tagListRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setLocalInput(searchQuery);
+    if (searchQuery !== lastCommittedRef.current) {
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      lastCommittedRef.current = searchQuery;
+      setLocalInput(searchQuery);
+    }
   }, [searchQuery]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (selectedTags.length === 0 && tagPickerAnchor === 'sticky') {
+      setTagPickerAnchor('none');
+    }
+  }, [selectedTags.length, tagPickerAnchor]);
 
   const handleSearchInput = (val: string) => {
     setLocalInput(val);
     if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
     debounceRef.current = window.setTimeout(() => {
+      debounceRef.current = null;
+      lastCommittedRef.current = val;
       setSearchQuery(val);
       void searchUploadersIfNeeded(val);
     }, 300);
@@ -83,6 +108,7 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
       window.clearTimeout(debounceRef.current);
       debounceRef.current = null;
     }
+    lastCommittedRef.current = localInput;
     setSearchQuery(localInput);
     void searchUploadersIfNeeded(localInput);
   };
@@ -115,7 +141,22 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
 
   useEffect(() => {
     setHighlightedIdx(0);
-  }, [tagFilterInput, tagPickerOpen]);
+  }, [tagFilterInput, tagPickerAnchor]);
+
+  useEffect(() => {
+    setHighlightedIdx((cur) => {
+      if (filteredTagCandidates.length === 0) return 0;
+      return Math.min(cur, filteredTagCandidates.length - 1);
+    });
+  }, [filteredTagCandidates.length]);
+
+  useEffect(() => {
+    if (tagPickerAnchor === 'none') return;
+    const listEl = tagListRef.current;
+    if (!listEl) return;
+    const item = listEl.children[highlightedIdx] as HTMLElement | undefined;
+    item?.scrollIntoView?.({ block: 'nearest' });
+  }, [highlightedIdx, tagPickerAnchor]);
 
   const scopeItems: { id: SearchScope; label: string }[] = [
     { id: 'title', label: t('search.scopeTitle') },
@@ -144,8 +185,14 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
     { value: 'asc', label: t('toolbar.dirAsc') },
   ];
 
-  const renderTagPickerTrigger = (compact = false) => (
-    <Popover.Root open={tagPickerOpen} onOpenChange={setTagPickerOpen}>
+  const renderTagPickerTrigger = (anchor: 'toolbar' | 'sticky') => {
+    const compact = anchor === 'sticky';
+    const isOpen = tagPickerAnchor === anchor;
+    return (
+    <Popover.Root
+      open={isOpen}
+      onOpenChange={(next) => setTagPickerAnchor(next ? anchor : 'none')}
+    >
       <Popover.Trigger asChild>
         <button
           type="button"
@@ -172,7 +219,7 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
             value={tagFilterInput}
             onChange={(e) => setTagFilterInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 setHighlightedIdx((i) =>
@@ -187,7 +234,8 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
                 );
               } else if (e.key === 'Enter') {
                 e.preventDefault();
-                const pick = filteredTagCandidates[highlightedIdx];
+                const safeIdx = Math.min(highlightedIdx, filteredTagCandidates.length - 1);
+                const pick = safeIdx >= 0 ? filteredTagCandidates[safeIdx] : undefined;
                 if (pick) {
                   addTag(pick.key, pick.label);
                   setTagFilterInput('');
@@ -195,7 +243,12 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
               }
             }}
           />
-          <div className={styles.tagCandidateList} role="listbox" aria-label={t('tags.add')}>
+          <div
+            ref={isOpen ? tagListRef : undefined}
+            className={styles.tagCandidateList}
+            role="listbox"
+            aria-label={t('tags.add')}
+          >
             {filteredTagCandidates.length === 0 ? (
               <div className={styles.tagEmpty}>{t('tags.empty')}</div>
             ) : (
@@ -220,7 +273,10 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
-  );
+    );
+  };
+
+  const showInitialIndexing = !indexLoaded && indexing;
 
   return (
     <div className={styles.wrapper}>
@@ -238,6 +294,7 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
             data-testid="search-input"
             onChange={(e) => handleSearchInput(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter') {
                 e.preventDefault();
                 commitSearchNow();
@@ -250,6 +307,11 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
               className={styles.clearBtn}
               aria-label={t('search.clear')}
               onClick={() => {
+                if (debounceRef.current !== null) {
+                  window.clearTimeout(debounceRef.current);
+                  debounceRef.current = null;
+                }
+                lastCommittedRef.current = '';
                 setLocalInput('');
                 setSearchQuery('');
               }}
@@ -259,7 +321,7 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
           )}
         </div>
 
-        {renderTagPickerTrigger(false)}
+        {renderTagPickerTrigger('toolbar')}
       </div>
 
       <div className={styles.scopeRow}>
@@ -274,7 +336,13 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
                 className={`${styles.scopeBtn} ${active ? styles.scopeActive : ''}`}
                 aria-pressed={active}
                 aria-disabled={locked}
-                onClick={() => toggleSearchScope(sc.id)}
+                onClick={() => {
+                  const willEnableCreator = sc.id === 'creator' && !active;
+                  toggleSearchScope(sc.id);
+                  if (willEnableCreator && localInput.trim() && localInput !== searchQuery) {
+                    void searchUploadersIfNeeded(localInput);
+                  }
+                }}
               >
                 {sc.label}
               </button>
@@ -321,7 +389,7 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
               );
             })}
           </div>
-          {renderTagPickerTrigger(true)}
+          {renderTagPickerTrigger('sticky')}
           <button type="button" className={styles.clearTagsBtn} onClick={clearTags}>
             {t('tags.clearAll')}
           </button>
@@ -383,9 +451,9 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
         </div>
       </div>
 
-      {(indexing || indexError || unknownExcluded > 0) && (
-        <div className={styles.installFeedback} role="status">
-          {indexing && <span>{t('toolbar.checkingInstall')}</span>}
+      {(showInitialIndexing || Boolean(indexError)) && (
+        <div className={styles.installFeedback} role="status" data-testid="install-feedback">
+          {showInitialIndexing && <span>{t('toolbar.checkingInstall')}</span>}
           {indexError && (
             <>
               <span className={styles.errorText}>
@@ -405,7 +473,7 @@ export const SearchToolbar: React.FC<SearchToolbarProps> = ({
         </div>
       )}
 
-      {!indexing && !indexError && hiddenInstallByBaseCriteria > 0 && (
+      {!showInitialIndexing && !indexError && hiddenInstallByBaseCriteria > 0 && (
         <div className={styles.installHiddenBanner} role="status" data-testid="install-hidden-banner">
           <span className="tabular-nums">
             {installFilter === 'different'

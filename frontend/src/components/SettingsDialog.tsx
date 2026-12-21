@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Switch from '@radix-ui/react-switch';
 import { useAppStore, useT } from '../stores/appStore';
@@ -7,7 +7,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { ChoiceSelect } from './ChoiceSelect';
 import { HelpPopover } from './HelpPopover';
 import { IconCheck, IconClose, IconFolder, IconLogOut, IconUser } from '../lib/icons';
-import { formatInstallError } from '../lib/upstreamErrors';
+import { formatInstallError, handleUpstreamError } from '../lib/upstreamErrors';
 import styles from './SettingsDialog.module.css';
 
 export function SettingsDialog() {
@@ -37,6 +37,13 @@ export function SettingsDialog() {
   const [dirError, setDirError] = useState('');
   const [accountError, setAccountError] = useState('');
   const [busyDir, setBusyDir] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setDirError('');
+      setAccountError('');
+    }
+  }, [open]);
 
   const isCustomDir = Boolean(config?.customDirectory);
   const dirLocked = activeJobsCount > 0 || busyDir;
@@ -83,12 +90,18 @@ export function SettingsDialog() {
     try {
       await logout();
     } catch (err) {
-      setAccountError(err instanceof Error ? err.message : String(err));
+      setAccountError(handleUpstreamError(err, locale, 'account.errSignOutFailed'));
     }
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && busyDir) return;
+        setOpen(next);
+      }}
+    >
       <Dialog.Portal>
         <Dialog.Overlay className={styles.overlay} />
         <Dialog.Content
@@ -100,7 +113,12 @@ export function SettingsDialog() {
           <header className={styles.header}>
             <Dialog.Title className={styles.title}>{t('settings.title')}</Dialog.Title>
             <Dialog.Close asChild>
-              <button type="button" className={styles.closeBtn} aria-label={t('window.close')}>
+              <button
+                type="button"
+                className={styles.closeBtn}
+                disabled={busyDir}
+                aria-label={t('dialog.close')}
+              >
                 <IconClose size={16} />
               </button>
             </Dialog.Close>
@@ -257,7 +275,7 @@ export function SettingsDialog() {
               {t('app.version', { version: `v${version}` })}
             </span>
             <Dialog.Close asChild>
-              <button type="button" className={styles.btnPrimary}>
+              <button type="button" className={styles.btnPrimary} disabled={busyDir}>
                 <IconCheck size={14} />
                 <span>{t('settings.done')}</span>
               </button>

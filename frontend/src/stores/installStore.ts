@@ -15,6 +15,7 @@ interface InstallStoreState {
   localHashes: Record<string, string>; // lowercase fileReference -> local MD5
   indexLoaded: boolean;
   indexing: boolean;
+  backgroundRefreshing: boolean;
   indexError: string | null;
 
   jobsById: Record<string, JobSnapshot>;
@@ -33,7 +34,7 @@ interface InstallStoreState {
   // Actions
   applyActivity: (snap: ActivitySnapshot) => void;
   applyJobUpdate: (job: JobSnapshot) => void;
-  refreshIndex: () => Promise<boolean>;
+  refreshIndex: (options?: { silent?: boolean }) => Promise<boolean>;
   invalidateAllPresence: () => void;
   checkSingleChart: (chart: ChartItem) => Promise<PresenceState>;
   requestInstall: (chart: ChartItem) => Promise<JobSnapshot | null>;
@@ -50,11 +51,157 @@ function isJobActive(state: string): boolean {
   return state === 'queued' || state === 'downloading' || state === 'validating' || state === 'extracting';
 }
 
-export const useInstallStore = create<InstallStoreState>((set, get) => ({
+function isJobTerminal(state: string): boolean {
+  return state === 'complete' || state === 'error';
+}
+
+function shouldIgnoreJobSnapshot(prev: JobSnapshot | undefined, next: JobSnapshot): boolean {
+  if (!prev) return false;
+  if (typeof prev.seq === 'number' && typeof next.seq === 'number' && next.seq < prev.seq) {
+    return true;
+  }
+  if (isJobTerminal(prev.state) && isJobActive(next.state)) {
+    return true;
+  }
+  return false;
+}
+
+let indexToken = 0;
+let inFlightIndex: Promise<boolean> | null = null;
+let inFlightMeta: { token: number; rev: string; chartsRef: ChartItem[] } | null = null;
+let queuedRefresh: { silent: boolean } | null = null;
+let pendingNextPromise: Promise<boolean> | null = null;
+
+export const useInstallStore = create<InstallStoreState>((set, get) => {
+  const runRefreshIndex = async (
+    options?: { silent?: boolean },
+    retriedSettings = false,
+  ): Promise<boolean> => {
+    const rev = useAppStore.getState().config?.revision;
+    if (!rev) return false;
+    if (get().activeJobsCount > 0) return false;
+
+    const silent = Boolean(options?.silent) || get().indexLoaded;
+    const chartsRef = useCatalogStore.getState().charts;
+
+    if (inFlightIndex && inFlightMeta) {
+      if (
+        inFlightMeta.token === indexToken &&
+        inFlightMeta.rev === rev &&
+        inFlightMeta.chartsRef === chartsRef
+      ) {
+        return inFlightIndex;
+      }
+      queuedRefresh = {
+        silent: queuedRefresh ? queuedRefresh.silent && silent : silent,
+      };
+      if (!pendingNextPromise) {
+        pendingNextPromise = inFlightIndex
+          .catch(() => false)
+          .then(() => {
+            const nextOpts = queuedRefresh;
+            queuedRefresh = null;
+            pendingNextPromise = null;
+            if (!nextOpts) return false;
+            return runRefreshIndex(nextOpts, false);
+          });
+      }
+      return pendingNextPromise;
+    }
+
+    const myToken = ++indexToken;
+    let shouldRetrySettings = false;
+    const task = (async (): Promise<boolean> => {
+      if (!silent && !get().indexLoaded) {
+        set({ indexing: true, backgroundRefreshing: true });
+      } else {
+        set({ backgroundRefreshing: true });
+      }
+      try {
+        const res = await getBridge().indexInstallations(rev);
+        if (myToken !== indexToken || useAppStore.getState().config?.revision !== rev) {
+          if (myToken === indexToken) {
+            set({ indexing: false, backgroundRefreshing: false });
+          }
+          return false;
+        }
+        const localMap: Record<string, string> = {};
+        for (const item of res.installations ?? []) {
+          localMap[item.fileReference.toLowerCase()] = item.updateHash.toLowerCase();
+        }
+        const catalogCharts = useCatalogStore.getState().charts;
+        const presence: Record<string, PresenceState> = {};
+        for (const ch of catalogCharts) {
+          const ref = ch.fileReference.toLowerCase();
+          if (!ref || !ch.updateHash) continue;
+          const localHash = localMap[ref];
+          if (!localHash) {
+            presence[ref] = 'missing';
+          } else if (localHash === ch.updateHash.toLowerCase()) {
+            presence[ref] = 'installed';
+          } else {
+            presence[ref] = 'different';
+          }
+        }
+        set({
+          presenceMap: presence,
+          localHashes: localMap,
+          indexLoaded: true,
+          indexing: false,
+          backgroundRefreshing: false,
+          indexError: null,
+        });
+        return true;
+      } catch (err) {
+        if (myToken !== indexToken) return false;
+        const msg = err instanceof Error ? err.message : String(err);
+        const lower = msg.toLowerCase();
+        if (lower.includes('installer_busy')) {
+          set({ indexing: false, backgroundRefreshing: false });
+          return false;
+        }
+        if (lower.includes('settings_changed') && !retriedSettings) {
+          set({ indexing: false, backgroundRefreshing: false });
+          shouldRetrySettings = true;
+          return false;
+        }
+        // Preserve last confirmed presenceMap on error (never disguise read errors as "missing"!).
+        set({
+          indexing: false,
+          backgroundRefreshing: false,
+          indexError: msg,
+        });
+        return false;
+      }
+    })();
+
+    inFlightIndex = task;
+    inFlightMeta = { token: myToken, rev, chartsRef };
+    let ok = false;
+    try {
+      ok = await task;
+    } finally {
+      if (inFlightIndex === task) {
+        inFlightIndex = null;
+        inFlightMeta = null;
+      }
+    }
+
+    if (shouldRetrySettings && myToken === indexToken) {
+      const reloaded = await useAppStore.getState().reloadBootstrapConfig();
+      if (reloaded && myToken === indexToken) {
+        return runRefreshIndex({ silent: true }, true);
+      }
+    }
+    return ok;
+  };
+
+  return {
   presenceMap: {},
   localHashes: {},
   indexLoaded: false,
   indexing: false,
+  backgroundRefreshing: false,
   indexError: null,
 
   jobsById: {},
@@ -69,23 +216,36 @@ export const useInstallStore = create<InstallStoreState>((set, get) => ({
   confirmDeleteChart: null,
 
   applyActivity: (snap) => {
-    const jobsById: Record<string, JobSnapshot> = {};
-    const activeBySong: Record<number, JobSnapshot> = {};
-    for (const j of snap.jobs ?? []) {
-      jobsById[j.id] = j;
-      if (isJobActive(j.state)) {
-        activeBySong[j.songId] = j;
+    set((s) => {
+      const jobsById: Record<string, JobSnapshot> = {};
+      const activeBySong: Record<number, JobSnapshot> = {};
+      for (const j of snap.jobs ?? []) {
+        const prev = s.jobsById[j.id];
+        const chosen = shouldIgnoreJobSnapshot(prev, j) && prev ? prev : j;
+        jobsById[chosen.id] = chosen;
+        if (isJobActive(chosen.state)) {
+          activeBySong[chosen.songId] = chosen;
+        }
       }
-    }
-    set({
-      jobsById,
-      activeJobBySong: activeBySong,
-      activeJobsCount: snap.activeJobs ?? Object.keys(activeBySong).length,
+      return {
+        jobsById,
+        activeJobBySong: activeBySong,
+        activeJobsCount: Object.keys(activeBySong).length,
+      };
     });
   },
 
   applyJobUpdate: (job) => {
+    const prev = get().jobsById[job.id];
+    if (shouldIgnoreJobSnapshot(prev, job)) {
+      return;
+    }
+
     set((s) => {
+      const curPrev = s.jobsById[job.id];
+      if (shouldIgnoreJobSnapshot(curPrev, job)) {
+        return s;
+      }
       const nextById = { ...s.jobsById, [job.id]: job };
       const nextActive = { ...s.activeJobBySong };
       const nextErrors = { ...s.lastErrorBySong };
@@ -113,7 +273,7 @@ export const useInstallStore = create<InstallStoreState>((set, get) => ({
       };
     });
 
-    if (job.state === 'complete') {
+    if (job.state === 'complete' && prev?.state !== 'complete') {
       const chart = useCatalogStore.getState().byId[job.songId];
       if (chart) {
         void get()
@@ -129,52 +289,18 @@ export const useInstallStore = create<InstallStoreState>((set, get) => ({
   },
 
   invalidateAllPresence: () => {
-    set({ presenceMap: {}, localHashes: {}, indexLoaded: false, indexError: null });
+    indexToken++;
+    set({
+      presenceMap: {},
+      localHashes: {},
+      indexLoaded: false,
+      indexing: false,
+      backgroundRefreshing: false,
+      indexError: null,
+    });
   },
 
-  refreshIndex: async () => {
-    const rev = useAppStore.getState().config?.revision;
-    if (!rev) return false;
-    if (get().activeJobsCount > 0) return false;
-
-    set({ indexing: true });
-    try {
-      const res = await getBridge().indexInstallations(rev);
-      const localMap: Record<string, string> = {};
-      for (const item of res.installations ?? []) {
-        localMap[item.fileReference.toLowerCase()] = item.updateHash.toLowerCase();
-      }
-      const catalogCharts = useCatalogStore.getState().charts;
-      const presence: Record<string, PresenceState> = {};
-      for (const ch of catalogCharts) {
-        const ref = ch.fileReference.toLowerCase();
-        if (!ref || !ch.updateHash) continue;
-        const localHash = localMap[ref];
-        if (!localHash) {
-          presence[ref] = 'missing';
-        } else if (localHash === ch.updateHash.toLowerCase()) {
-          presence[ref] = 'installed';
-        } else {
-          presence[ref] = 'different';
-        }
-      }
-      set({
-        presenceMap: presence,
-        localHashes: localMap,
-        indexLoaded: true,
-        indexing: false,
-        indexError: null,
-      });
-      return true;
-    } catch (err) {
-      // Preserve last confirmed presenceMap on error (never disguise read errors as "missing"!).
-      set({
-        indexing: false,
-        indexError: err instanceof Error ? err.message : String(err),
-      });
-      return false;
-    }
-  },
+  refreshIndex: (options) => runRefreshIndex(options, false),
 
   checkSingleChart: async (chart) => {
     const rev = useAppStore.getState().config?.revision;
@@ -184,20 +310,29 @@ export const useInstallStore = create<InstallStoreState>((set, get) => ({
       const results = await getBridge().checkInstallations(rev, [
         { songId: chart.id, fileReference: ref, updateHash: chart.updateHash },
       ]);
+      if (useAppStore.getState().config?.revision !== rev) return 'unknown';
       const item = results[0];
       if (!item) return 'unknown';
       const st: PresenceState =
         item.installed === 'installed' || item.installed === 'missing' || item.installed === 'different'
           ? item.installed
           : 'unknown';
-      set((s) => ({
-        presenceMap: { ...s.presenceMap, [ref]: st },
-        localHashes:
-          item.localHash ? { ...s.localHashes, [ref]: item.localHash } : s.localHashes,
-      }));
+      const nextHash = item.localHash ? item.localHash.toLowerCase() : '';
+      set((s) => {
+        const nextHashes = { ...s.localHashes };
+        if (st === 'missing' || !nextHash) {
+          delete nextHashes[ref];
+        } else {
+          nextHashes[ref] = nextHash;
+        }
+        return {
+          presenceMap: { ...s.presenceMap, [ref]: st },
+          localHashes: nextHashes,
+        };
+      });
       return st;
     } catch {
-      void get().refreshIndex();
+      void get().refreshIndex({ silent: true });
       return 'unknown';
     }
   },
@@ -327,4 +462,5 @@ export const useInstallStore = create<InstallStoreState>((set, get) => ({
       return false;
     }
   },
-}));
+  };
+});

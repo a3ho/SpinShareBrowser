@@ -216,6 +216,7 @@ export class JobSnapshot {
     "errorMessage"?: string;
     "createdAt": number;
     "updatedAt": number;
+    "seq"?: number;
 
     /** Creates a new JobSnapshot instance. */
     constructor($$source: Partial<JobSnapshot> = {}) {

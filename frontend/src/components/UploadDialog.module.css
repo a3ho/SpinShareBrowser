@@ -11,7 +11,7 @@
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);
-    z-index: var(--z-modal);
+    z-index: calc(var(--z-modal) + 1);
     width: min(560px, calc(100vw - 32px));
     max-height: calc(100dvh - 48px);
     overflow-y: auto;
@@ -47,6 +47,13 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    transition: background var(--motion-feedback) var(--ease-standard),
+      color var(--motion-feedback) var(--ease-standard);
+  }
+
+  .closeBtn:hover {
+    background: var(--surface-hover);
+    color: var(--text);
   }
 
   .form {
@@ -119,5 +126,11 @@
     display: flex;
     justify-content: flex-end;
     padding-top: 6px;
+  }
+
+  @media (max-width: 520px) {
+    .twoCol {
+      grid-template-columns: 1fr;
+    }
   }
 }

@@ -6,6 +6,7 @@ import {
   type SyncResult,
 } from '../lib/bridge';
 import { parseRawChart, type ChartItem } from '../lib/chartModel';
+import { usePlayerStore } from './playerStore';
 
 export interface SyncToast {
   id: number;
@@ -48,6 +49,20 @@ const defaultProgress: CatalogProgress = {
 
 let toastSeq = 0;
 let inFlightCatalogLoad: Promise<CatalogStatus> | null = null;
+let pendingCatalogReload = false;
+let pendingCatalogPromise: Promise<CatalogStatus> | null = null;
+
+function fallbackCatalogStatus(cur: CatalogStatus | null, count: number): CatalogStatus {
+  if (cur) return cur;
+  return {
+    hasData: count > 0,
+    stale: count === 0,
+    chartCount: count,
+    retryAfterSeconds: 0,
+    automaticRetryAfterSeconds: 0,
+    progress: defaultProgress,
+  } as CatalogStatus;
+}
 
 function indexCharts(rawList: unknown[]): {
   charts: ChartItem[];
@@ -85,7 +100,20 @@ export const useCatalogStore = create<CatalogStoreState>((set, get) => ({
 
   loadFromBackend: async () => {
     if (inFlightCatalogLoad) {
-      return inFlightCatalogLoad;
+      pendingCatalogReload = true;
+      if (!pendingCatalogPromise) {
+        pendingCatalogPromise = inFlightCatalogLoad
+          .catch(() => fallbackCatalogStatus(get().status, get().charts.length))
+          .then(() => {
+            pendingCatalogPromise = null;
+            if (pendingCatalogReload) {
+              pendingCatalogReload = false;
+              return get().loadFromBackend();
+            }
+            return fallbackCatalogStatus(get().status, get().charts.length);
+          });
+      }
+      return pendingCatalogPromise;
     }
     const task = (async (): Promise<CatalogStatus> => {
       // Prefer zero-copy same-origin HTTP fetch (/local/catalog.json) when running inside Wails desktop
@@ -158,33 +186,42 @@ export const useCatalogStore = create<CatalogStoreState>((set, get) => ({
       syncing: true,
     });
 
-    const res = await getBridge().syncCatalogAutomatic(false);
-    set({ status: res.status, syncing: false });
+    try {
+      const res = await getBridge().syncCatalogAutomatic(false);
+      set({ status: res.status });
 
-    if (res.outcome === 'updated' || res.outcome === 'unchanged' || res.outcome === 'fresh') {
-      await get().loadFromBackend();
-      set({ startupMode: 'success' });
-      const delay = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 320 : 620;
-      window.setTimeout(() => {
-        set({ startupOpen: false });
-      }, delay);
-      return;
-    }
-
-    if (res.outcome === 'manual_cooldown' || res.outcome === 'backoff') {
-      // If we have local data already, let the user browse immediately.
-      if (res.status.hasData) {
-        set({ startupOpen: false });
+      if (res.outcome === 'updated' || res.outcome === 'unchanged' || res.outcome === 'fresh') {
+        await get().loadFromBackend();
+        set({ startupMode: 'success' });
+        const delay = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 320 : 620;
+        window.setTimeout(() => {
+          set({ startupOpen: false });
+        }, delay);
         return;
       }
-      set({ startupMode: 'error', startupErrorCode: res.errorCode || 'charts_rate_limited' });
-      return;
-    }
 
-    set({
-      startupMode: 'error',
-      startupErrorCode: res.errorCode || 'charts_network_error',
-    });
+      if (res.outcome === 'manual_cooldown' || res.outcome === 'cooldown' || res.outcome === 'backoff') {
+        // If we have local data already, let the user browse immediately.
+        if (res.status.hasData) {
+          set({ startupOpen: false });
+          return;
+        }
+        set({ startupMode: 'error', startupErrorCode: res.errorCode || 'charts_rate_limited' });
+        return;
+      }
+
+      set({
+        startupMode: 'error',
+        startupErrorCode: res.errorCode || 'charts_network_error',
+      });
+    } catch {
+      set({
+        startupMode: 'error',
+        startupErrorCode: 'charts_network_error',
+      });
+    } finally {
+      set({ syncing: false });
+    }
   },
 
   dismissStartupWithLocal: () => {
@@ -198,32 +235,60 @@ export const useCatalogStore = create<CatalogStoreState>((set, get) => ({
     if (fromStartup) {
       set({ startupOpen: true, startupMode: 'loading', startupErrorCode: '' });
     }
-    const res = await getBridge().syncCatalogManual();
-    set({ status: res.status, syncing: false });
+    try {
+      const res = await getBridge().syncCatalogManual();
+      set({ status: res.status });
 
-    if (res.outcome === 'updated' || res.outcome === 'unchanged') {
-      await get().loadFromBackend();
-      if (fromStartup) {
-        set({ startupMode: 'success' });
-        window.setTimeout(() => set({ startupOpen: false }), 500);
+      if (res.outcome === 'updated' || res.outcome === 'unchanged') {
+        await get().loadFromBackend();
+        if (fromStartup) {
+          set({ startupMode: 'success' });
+          window.setTimeout(() => set({ startupOpen: false }), 500);
+        }
+      } else if (fromStartup) {
+        set({
+          startupMode: 'error',
+          startupErrorCode: res.errorCode || 'charts_network_error',
+        });
       }
-    } else if (fromStartup) {
-      set({
-        startupMode: 'error',
-        startupErrorCode: res.errorCode || 'charts_network_error',
-      });
+      return res;
+    } catch {
+      if (fromStartup) {
+        set({
+          startupMode: 'error',
+          startupErrorCode: 'charts_network_error',
+        });
+      }
+      return {
+        outcome: 'failed',
+        changed: false,
+        errorCode: 'charts_network_error',
+        status: fallbackCatalogStatus(get().status, get().charts.length),
+      } as SyncResult;
+    } finally {
+      set({ syncing: false });
     }
-    return res;
   },
 
   syncAutomatic: async (afterInstall) => {
     set({ syncing: true });
-    const res = await getBridge().syncCatalogAutomatic(afterInstall);
-    set({ status: res.status, syncing: false });
-    if (res.outcome === 'updated' || res.outcome === 'unchanged') {
-      await get().loadFromBackend();
+    try {
+      const res = await getBridge().syncCatalogAutomatic(afterInstall);
+      set({ status: res.status });
+      if (res.outcome === 'updated' || res.outcome === 'unchanged') {
+        await get().loadFromBackend();
+      }
+      return res;
+    } catch {
+      return {
+        outcome: 'failed',
+        changed: false,
+        errorCode: 'charts_network_error',
+        status: fallbackCatalogStatus(get().status, get().charts.length),
+      } as SyncResult;
+    } finally {
+      set({ syncing: false });
     }
-    return res;
   },
 
   showToast: (kind, message) => {
@@ -233,10 +298,12 @@ export const useCatalogStore = create<CatalogStoreState>((set, get) => ({
 
   clearToast: () => set({ toast: null }),
 
-  removeChartLocally: (songId) =>
+  removeChartLocally: (songId) => {
+    let removed = false;
     set((s) => {
       const target = s.byId[songId];
       if (!target) return s;
+      removed = true;
       const nextCharts = s.charts.filter((c) => c.id !== songId);
       const nextById = { ...s.byId };
       delete nextById[songId];
@@ -244,6 +311,13 @@ export const useCatalogStore = create<CatalogStoreState>((set, get) => ({
       if (target.fileReference) {
         delete nextByRef[target.fileReference.toLowerCase()];
       }
-      return { charts: nextCharts, byId: nextById, byRef: nextByRef };
-    }),
+      const nextStatus = s.status
+        ? { ...s.status, chartCount: Math.max(0, nextCharts.length) }
+        : s.status;
+      return { charts: nextCharts, byId: nextById, byRef: nextByRef, status: nextStatus };
+    });
+    if (removed) {
+      usePlayerStore.getState().reconcileCatalog(get().byId);
+    }
+  },
 }));

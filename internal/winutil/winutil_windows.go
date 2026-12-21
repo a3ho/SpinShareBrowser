@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -38,6 +39,9 @@ var (
 	procLocalFree                = modKernel32.NewProc("LocalFree")
 	procGetForegroundWindow      = modUser32.NewProc("GetForegroundWindow")
 	procGetWindowRect            = modUser32.NewProc("GetWindowRect")
+	procGetWindowLongPtrW        = modUser32.NewProc("GetWindowLongPtrW")
+	procGetWindowLongW           = modUser32.NewProc("GetWindowLongW")
+	procIsZoomed                 = modUser32.NewProc("IsZoomed")
 	procGetDesktopWindow         = modUser32.NewProc("GetDesktopWindow")
 	procGetShellWindow           = modUser32.NewProc("GetShellWindow")
 	procMonitorFromWindow        = modUser32.NewProc("MonitorFromWindow")
@@ -71,6 +75,10 @@ const (
 	spiGetClientAreaAnimation   = 0x1042
 	fileDispositionInfo         = 4
 	threadPriorityBelowNormal   = -1
+	cryptProtectUIForbidden     = 0x1
+	gwlStyle                    = ^uintptr(15) // -16 (GWL_STYLE)
+	wsCaption                   = 0x00C00000
+	wsMaximize                  = 0x01000000
 )
 
 var (
@@ -302,7 +310,7 @@ func DPAPIProtect(plaintext, entropy []byte) ([]byte, error) {
 		entropyPtr,
 		0,
 		0,
-		0,
+		cryptProtectUIForbidden,
 		uintptr(unsafe.Pointer(&outBlob)),
 	)
 	if r == 0 {
@@ -335,7 +343,7 @@ func DPAPIUnprotect(ciphertext, entropy []byte) ([]byte, error) {
 		entropyPtr,
 		0,
 		0,
-		0,
+		cryptProtectUIForbidden,
 		uintptr(unsafe.Pointer(&outBlob)),
 	)
 	if r == 0 {
@@ -445,6 +453,12 @@ func IsFullscreenAppActive() bool {
 	if fg == desktop || fg == shell {
 		return false
 	}
+	// Do not misclassify a normal maximized desktop window (with WS_CAPTION) as a fullscreen game
+	// when Windows auto-hide taskbar is enabled and the maximized window spans the full monitor rect.
+	style := getWindowStyle(fg)
+	if (style&wsCaption) == wsCaption && ((style&wsMaximize) != 0 || isWindowZoomed(fg)) {
+		return false
+	}
 	var wr rect
 	if r, _, _ := procDwmGetWindowAttribute.Call(fg, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&wr)), unsafe.Sizeof(wr)); r != 0 {
 		if r2, _, _ := procGetWindowRect.Call(fg, uintptr(unsafe.Pointer(&wr))); r2 == 0 {
@@ -464,6 +478,20 @@ func IsFullscreenAppActive() bool {
 		wr.Top <= mi.Monitor.Top+2 &&
 		wr.Right >= mi.Monitor.Right-2 &&
 		wr.Bottom >= mi.Monitor.Bottom-2
+}
+
+func getWindowStyle(hwnd uintptr) uintptr {
+	if procGetWindowLongPtrW.Find() == nil {
+		r, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlStyle)
+		return r
+	}
+	r, _, _ := procGetWindowLongW.Call(hwnd, gwlStyle)
+	return r
+}
+
+func isWindowZoomed(hwnd uintptr) bool {
+	r, _, _ := procIsZoomed.Call(hwnd)
+	return r != 0
 }
 
 type systemPowerStatus struct {
@@ -498,6 +526,9 @@ type iNetworkCostManager struct {
 
 // IsMeteredConnection reports whether the active network connection is metered/restricted.
 func IsMeteredConnection() bool {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	hrInit, _, _ := procCoInitializeEx.Call(0, 0) // COINIT_MULTITHREADED
 	needUninit := hrInit == 0 || hrInit == 1
 	if needUninit {

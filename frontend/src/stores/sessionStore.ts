@@ -9,6 +9,7 @@ import {
   type SessionStatus,
 } from '../lib/bridge';
 import { sanitizeAvatarURL } from '../lib/chartModel';
+import { extractUpstreamErrorCode, handleUpstreamError } from '../lib/upstreamErrors';
 import { useAppStore } from './appStore';
 import { useCatalogStore } from './catalogStore';
 
@@ -95,6 +96,9 @@ const reviewQueue: number[] = [];
 const queuedSet = new Set<number>();
 let activeReviewFetches = 0;
 let notificationsInFlight: Promise<void> | null = null;
+let notificationsInFlightEpoch = 0;
+let sessionEpoch = 0;
+let playlistMutationSeq = 0;
 
 export const useSessionStore = create<SessionStoreState>((set, get) => {
   const pumpReviewQueue = () => {
@@ -194,31 +198,68 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
     reviewCooldownLeftSec: initUntil > Date.now() ? Math.ceil((initUntil - Date.now()) / 1000) : 0,
 
     setSessionStatus: (st) => {
-      const prevConnected = get().status.connected;
-      set({ status: st });
-      if (st.connected && st.userId > 0) {
-        if (!prevConnected || !get().avatarUrl) {
-          void getBridge()
-            .getUser(st.userId)
-            .then((raw) => {
-              const obj = JSON.parse(raw || '{}') as { avatar?: string };
-              set({ avatarUrl: sanitizeAvatarURL(obj.avatar) });
-            })
-            .catch(() => {});
-          void get().refreshMyPlaylists();
-          void get().loadNotifications({ silent: true, notifyOnIncrease: false });
+      const prev = get().status;
+      const prevConnected = prev.connected;
+      const prevUserId = prev.userId;
+
+      if (!st.connected) {
+        if (prevConnected || prevUserId !== 0) {
+          sessionEpoch++;
         }
-      } else if (!st.connected) {
         set({
+          status: st,
           avatarUrl: null,
           myPlaylists: [],
+          playlistsLoading: false,
           playlistDetails: {},
           songPlaylists: {},
           notifications: [],
           unreadCount: 0,
+          notificationsLoading: false,
           notificationsError: null,
           notificationsFetchedAt: 0,
         });
+        return;
+      }
+
+      if (st.userId > 0) {
+        const userChanged = prevUserId !== st.userId;
+        if (userChanged) {
+          sessionEpoch++;
+          set({
+            status: st,
+            avatarUrl: null,
+            myPlaylists: [],
+            playlistsLoading: false,
+            playlistDetails: {},
+            songPlaylists: {},
+            notifications: [],
+            unreadCount: 0,
+            notificationsLoading: false,
+            notificationsError: null,
+            notificationsFetchedAt: 0,
+          });
+        } else {
+          set({ status: st });
+        }
+
+        if (userChanged || !prevConnected || !get().avatarUrl) {
+          const epoch = sessionEpoch;
+          void getBridge()
+            .getUser(st.userId)
+            .then((raw) => {
+              if (epoch !== sessionEpoch) return;
+              const obj = JSON.parse(raw || '{}') as { avatar?: string };
+              set({ avatarUrl: sanitizeAvatarURL(obj.avatar) });
+            })
+            .catch(() => {});
+          if (userChanged || !prevConnected) {
+            void get().refreshMyPlaylists();
+            void get().loadNotifications({ silent: true, notifyOnIncrease: false });
+          }
+        }
+      } else {
+        set({ status: st });
       }
     },
 
@@ -257,26 +298,77 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
 
     refreshMyPlaylists: async () => {
       if (!get().status.connected) return;
+      const epoch = sessionEpoch;
+      const startMutSeq = playlistMutationSeq;
       set({ playlistsLoading: true });
       try {
-        const list = await getBridge().listMyPlaylists();
-        set({ myPlaylists: list ?? [], playlistsLoading: false });
-        // Populate membership details in background.
-        const details: Record<number, PlaylistDetail> = { ...get().playlistDetails };
-        for (const p of list ?? []) {
-          try {
-            const det = await getBridge().getPlaylistDetail(p.id);
-            details[p.id] = det;
-          } catch {
-            // continue
+        const list = (await getBridge().listMyPlaylists()) ?? [];
+        if (epoch !== sessionEpoch || !get().status.connected) return;
+
+        const validIds = new Set(list.map((p) => p.id));
+        set((s) => {
+          const pruned: Record<number, PlaylistDetail> = {};
+          for (const [idStr, det] of Object.entries(s.playlistDetails)) {
+            const id = Number(idStr);
+            if (validIds.has(id)) pruned[id] = det;
           }
+          return {
+            myPlaylists: list,
+            playlistDetails: pruned,
+            songPlaylists: rebuildMembershipIndex(pruned),
+          };
+        });
+
+        // Bounded 4-concurrency detail fetch; merge functionally so mid-flight mutations are never rolled back.
+        const fetchedDetails: Record<number, PlaylistDetail> = {};
+        const CONCURRENCY = 4;
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < list.length) {
+            if (epoch !== sessionEpoch) return;
+            const p = list[cursor++];
+            try {
+              const det = await getBridge().getPlaylistDetail(p.id);
+              if (epoch === sessionEpoch && det) {
+                fetchedDetails[p.id] = det;
+              }
+            } catch {
+              // continue
+            }
+          }
+        };
+        if (list.length > 0) {
+          await Promise.all(
+            Array.from({ length: Math.min(CONCURRENCY, list.length) }, () => worker()),
+          );
         }
-        set({
-          playlistDetails: details,
-          songPlaylists: rebuildMembershipIndex(details),
+        if (epoch !== sessionEpoch) return;
+
+        set((s) => {
+          const liveIds = new Set(s.myPlaylists.map((p) => p.id));
+          const merged: Record<number, PlaylistDetail> = {};
+          for (const [idStr, det] of Object.entries(s.playlistDetails)) {
+            const id = Number(idStr);
+            if (liveIds.has(id)) merged[id] = det;
+          }
+          const mutatedMidFlight = playlistMutationSeq !== startMutSeq;
+          for (const [idStr, det] of Object.entries(fetchedDetails)) {
+            const id = Number(idStr);
+            if (!liveIds.has(id)) continue;
+            if (!mutatedMidFlight || !merged[id]) {
+              merged[id] = det;
+            }
+          }
+          return {
+            playlistDetails: merged,
+            songPlaylists: rebuildMembershipIndex(merged),
+            playlistsLoading: false,
+          };
         });
       } catch {
-        set({ playlistsLoading: false });
+        if (epoch === sessionEpoch) {
+          set({ playlistsLoading: false });
+        }
       }
     },
 
@@ -284,8 +376,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       if (!force && get().playlistDetails[playlistId]) {
         return get().playlistDetails[playlistId];
       }
+      const epoch = sessionEpoch;
       try {
         const det = await getBridge().getPlaylistDetail(playlistId);
+        if (epoch !== sessionEpoch) return null;
         set((s) => {
           const next = { ...s.playlistDetails, [playlistId]: det };
           return { playlistDetails: next, songPlaylists: rebuildMembershipIndex(next) };
@@ -298,6 +392,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
 
     createPlaylist: async (title) => {
       const created = await getBridge().createPlaylist(title, '');
+      playlistMutationSeq++;
       set((s) => ({
         myPlaylists: [created, ...s.myPlaylists],
         playlistDetails: {
@@ -310,6 +405,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
 
     deletePlaylist: async (playlistId) => {
       await getBridge().deletePlaylist(playlistId);
+      playlistMutationSeq++;
       set((s) => {
         const nextDetails = { ...s.playlistDetails };
         delete nextDetails[playlistId];
@@ -323,6 +419,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
 
     saveSongPlaylists: async (songId, playlistIds) => {
       await getBridge().setSongMembership(songId, playlistIds);
+      playlistMutationSeq++;
       set((s) => {
         const wanted = new Set(playlistIds);
         const nextDetails: Record<number, PlaylistDetail> = {};
@@ -351,7 +448,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
 
     loadNotifications: async (opts) => {
       if (!get().status.connected) return;
-      if (notificationsInFlight) {
+      const epoch = sessionEpoch;
+      if (notificationsInFlight && notificationsInFlightEpoch === epoch) {
         await notificationsInFlight;
         return;
       }
@@ -361,9 +459,11 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
       if (!silent) {
         set({ notificationsLoading: true, notificationsError: null });
       }
-      const run = (async () => {
+      let run: Promise<void> | null = null;
+      run = (async () => {
         try {
           const res = await getBridge().fetchNotifications();
+          if (epoch !== sessionEpoch) return;
           const list = res.notifications ?? [];
           const nextUnread = res.unread ?? list.length;
           set({
@@ -381,6 +481,13 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
             );
           }
         } catch (err) {
+          if (epoch !== sessionEpoch) return;
+          const code = extractUpstreamErrorCode(err);
+          if (code === 'session_expired') {
+            handleUpstreamError(err, useAppStore.getState().locale, 'notifications.error');
+            set({ notificationsLoading: false });
+            return;
+          }
           if (!silent) {
             set({
               notificationsLoading: false,
@@ -390,10 +497,13 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
             set({ notificationsLoading: false });
           }
         } finally {
-          notificationsInFlight = null;
+          if (notificationsInFlight === run) {
+            notificationsInFlight = null;
+          }
         }
       })();
       notificationsInFlight = run;
+      notificationsInFlightEpoch = epoch;
       await run;
     },
 
@@ -559,10 +669,14 @@ export const useSessionStore = create<SessionStoreState>((set, get) => {
         const cur = s.reviewsBySong[songId];
         if (!cur) return s;
         const nextList = cur.reviews.filter((r) => r.id !== reviewId);
+        const nextAverage =
+          nextList.length === 0
+            ? null
+            : Math.round((nextList.filter((r) => r.recommended).length / nextList.length) * 100);
         return {
           reviewsBySong: {
             ...s.reviewsBySong,
-            [songId]: { ...cur, reviews: nextList },
+            [songId]: { ...cur, average: nextAverage, reviews: nextList },
           },
         };
       });

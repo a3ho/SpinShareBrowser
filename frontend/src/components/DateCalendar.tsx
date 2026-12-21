@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import {
   FIRST_UPLOAD_DATE,
@@ -38,6 +38,15 @@ export const DateCalendar: React.FC<DateCalendarProps> = ({
   const [viewYear, setViewYear] = useState(() => Number(initialYMD.slice(0, 4)));
   const [viewMonth, setViewMonth] = useState(() => Number(initialYMD.slice(5, 7)) - 1);
   const [focusedYMD, setFocusedYMD] = useState(initialYMD);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const pendingFocusRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!open || pendingFocusRef.current !== focusedYMD) return;
+    pendingFocusRef.current = null;
+    const btn = gridRef.current?.querySelector<HTMLButtonElement>(`button[data-ymd="${focusedYMD}"]`);
+    btn?.focus();
+  }, [focusedYMD, viewYear, viewMonth, open]);
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
@@ -81,6 +90,7 @@ export const DateCalendar: React.FC<DateCalendarProps> = ({
 
   const moveFocus = (nextYMD: string) => {
     const clamped = clampYMD(nextYMD);
+    pendingFocusRef.current = clamped;
     setFocusedYMD(clamped);
     setViewYear(Number(clamped.slice(0, 4)));
     setViewMonth(Number(clamped.slice(5, 7)) - 1);
@@ -204,7 +214,13 @@ export const DateCalendar: React.FC<DateCalendarProps> = ({
                 className={styles.nativeSelect}
                 aria-label={t('filters.year')}
                 value={viewYear}
-                onChange={(e) => setViewYear(Number(e.target.value))}
+                onChange={(e) => {
+                  const yr = Number(e.target.value);
+                  setViewYear(yr);
+                  if (yr === maxYear && viewMonth > maxMonth) {
+                    setViewMonth(maxMonth);
+                  }
+                }}
               >
                 {Array.from({ length: maxYear - minYear + 1 }, (_, i) => minYear + i).map((yr) => (
                   <option key={yr} value={yr}>
@@ -256,7 +272,7 @@ export const DateCalendar: React.FC<DateCalendarProps> = ({
             ))}
           </div>
 
-          <div className={styles.grid} role="grid">
+          <div ref={gridRef} className={styles.grid} role="grid">
             {cells.map((c) => {
               const isSelected = c.ymd === value;
               const isToday = c.ymd === todayYMD;
@@ -265,6 +281,7 @@ export const DateCalendar: React.FC<DateCalendarProps> = ({
                 <button
                   key={c.ymd}
                   type="button"
+                  data-ymd={c.ymd}
                   disabled={c.disabled}
                   tabIndex={c.ymd === focusedYMD ? 0 : -1}
                   aria-pressed={isSelected}

@@ -22,7 +22,7 @@ type ControlHooks struct {
 	WindowState  func() WindowState
 	WindowAction func(action string) error
 	ShowWindow   func()
-	BeginExit    func()
+	TryBeginExit func() (active int, ok bool)
 	QuitNow      func()
 }
 
@@ -148,17 +148,23 @@ func (c *ControlServer) handleShutdown(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	active := 0
-	if c.hooks.ActiveJobs != nil {
-		active = c.hooks.ActiveJobs()
-	}
-	if active > 0 {
-		w.WriteHeader(http.StatusConflict)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "busy", "activeJobs": active})
-		return
-	}
-	if c.hooks.BeginExit != nil {
-		c.hooks.BeginExit()
+	c.beginIdleExit(w)
+}
+
+func (c *ControlServer) beginIdleExit(w http.ResponseWriter) {
+	if c.hooks.TryBeginExit != nil {
+		active, ok := c.hooks.TryBeginExit()
+		if !ok {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "busy", "activeJobs": active})
+			return
+		}
+	} else if c.hooks.ActiveJobs != nil {
+		if active := c.hooks.ActiveJobs(); active > 0 {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "busy", "activeJobs": active})
+			return
+		}
 	}
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
@@ -216,17 +222,7 @@ func (c *ControlServer) handleExit(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	if c.hooks.BeginExit != nil {
-		c.hooks.BeginExit()
-	}
-	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-	if c.hooks.QuitNow != nil {
-		go func() {
-			time.Sleep(50 * time.Millisecond)
-			c.hooks.QuitNow()
-		}()
-	}
+	c.beginIdleExit(w)
 }
 
 // WakeExistingInstance contacts an already-running primary instance via its runtime.json

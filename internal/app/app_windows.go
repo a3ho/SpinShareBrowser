@@ -4,9 +4,12 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -15,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -43,8 +47,49 @@ const (
 		"connect-src 'self' https://spinsha.re https://spinshare.b-cdn.net; " +
 		"font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 
-	bgSyncPollInterval = 60 * time.Second
+	bgSyncPollInterval       = 60 * time.Second
+	focusEventDebounceWindow = 300 * time.Millisecond
+	resizeSaveDebounceWindow = 350 * time.Millisecond
+
+	winSWShowMaximized       = 3
+	winWPFRestoreToMaximized = 0x0002
+	winMonitorDefaultNearest = 2
+	winMDTEffectiveDPI       = 0
 )
+
+var (
+	appUser32              = windows.NewLazySystemDLL("user32.dll")
+	appShcore              = windows.NewLazySystemDLL("shcore.dll")
+	procGetWindowPlacement = appUser32.NewProc("GetWindowPlacement")
+	procMonitorFromRect    = appUser32.NewProc("MonitorFromRect")
+	procGetDpiForWindow    = appUser32.NewProc("GetDpiForWindow")
+	procGetDpiForSystem    = appUser32.NewProc("GetDpiForSystem")
+	procGetDpiForMonitor   = appShcore.NewProc("GetDpiForMonitor")
+
+	renewBackoffSchedule = [...]time.Duration{
+		5 * time.Minute,
+		15 * time.Minute,
+		60 * time.Minute,
+		6 * time.Hour,
+	}
+)
+
+type win32Point struct {
+	X, Y int32
+}
+
+type win32Rect struct {
+	Left, Top, Right, Bottom int32
+}
+
+type win32WindowPlacement struct {
+	Length           uint32
+	Flags            uint32
+	ShowCmd          uint32
+	PtMinPosition    win32Point
+	PtMaxPosition    win32Point
+	RcNormalPosition win32Rect
+}
 
 // RunOptions holds startup arguments & embedded assets for the desktop/service runtime.
 type RunOptions struct {
@@ -60,11 +105,140 @@ func showStartupError(noBrowser bool, detail string) {
 		fmt.Fprintf(os.Stderr, "SpinShare Browser startup error: %s\n", detail)
 		return
 	}
-	u32 := windows.NewLazySystemDLL("user32.dll")
-	msgBox := u32.NewProc("MessageBoxW")
+	msgBox := appUser32.NewProc("MessageBoxW")
 	titlePtr, _ := windows.UTF16PtrFromString("SpinShare Browser")
 	bodyPtr, _ := windows.UTF16PtrFromString("SpinShare Browser failed to start.\n\n" + detail)
 	_, _, _ = msgBox.Call(0, uintptr(unsafe.Pointer(bodyPtr)), uintptr(unsafe.Pointer(titlePtr)), 0x10) // MB_ICONERROR
+}
+
+func queryDPIForPlacement(hwnd uintptr, rc win32Rect) uint32 {
+	if procMonitorFromRect.Find() == nil && procGetDpiForMonitor.Find() == nil {
+		if hMon, _, _ := procMonitorFromRect.Call(uintptr(unsafe.Pointer(&rc)), winMonitorDefaultNearest); hMon != 0 {
+			var dpiX, dpiY uint32
+			hr, _, _ := procGetDpiForMonitor.Call(hMon, winMDTEffectiveDPI, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY)))
+			if hr == 0 && dpiX >= 96 && dpiX <= 480 {
+				return dpiX
+			}
+		}
+	}
+	if hwnd != 0 && procGetDpiForWindow.Find() == nil {
+		if r, _, _ := procGetDpiForWindow.Call(hwnd); r >= 96 && r <= 480 {
+			return uint32(r)
+		}
+	}
+	if procGetDpiForSystem.Find() == nil {
+		if r, _, _ := procGetDpiForSystem.Call(); r >= 96 && r <= 480 {
+			return uint32(r)
+		}
+	}
+	return 96
+}
+
+func readWindowPlacementDIP(hwnd uintptr) (dipW, dipH int, maximized bool, ok bool) {
+	if hwnd == 0 {
+		return 0, 0, false, false
+	}
+	var wp win32WindowPlacement
+	wp.Length = uint32(unsafe.Sizeof(wp))
+	r, _, _ := procGetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))
+	if r == 0 {
+		return 0, 0, false, false
+	}
+	maximized = wp.ShowCmd == winSWShowMaximized || (wp.Flags&winWPFRestoreToMaximized) != 0
+	physW := wp.RcNormalPosition.Right - wp.RcNormalPosition.Left
+	physH := wp.RcNormalPosition.Bottom - wp.RcNormalPosition.Top
+	dpi := queryDPIForPlacement(hwnd, wp.RcNormalPosition)
+	if physW > 0 && physH > 0 && dpi > 0 {
+		dipW = int(math.Round(float64(physW) * 96.0 / float64(dpi)))
+		dipH = int(math.Round(float64(physH) * 96.0 / float64(dpi)))
+	}
+	return dipW, dipH, maximized, true
+}
+
+// newAssetMiddleware serves /media/preview/<token> read-only OGG streams, zero-copy
+// /local/catalog.json (GET/HEAD/Content-Length/ETag/304) for cached charts, and attaches
+// strict CSP to all HTML/UI assets.
+func newAssetMiddleware(catStore *catalog.Store, prevSvc *preview.Service) func(http.Handler) http.Handler {
+	var (
+		etagMu  sync.Mutex
+		lastRaw []byte
+		lastTag string
+	)
+	computeETag := func(body []byte) string {
+		etagMu.Lock()
+		defer etagMu.Unlock()
+		if lastTag != "" && len(body) == len(lastRaw) && (len(body) == 0 || &body[0] == &lastRaw[0]) {
+			return lastTag
+		}
+		sum := sha256.Sum256(body)
+		tag := `"` + hex.EncodeToString(sum[:16]) + `"`
+		lastRaw = body
+		lastTag = tag
+		return tag
+	}
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if prevSvc != nil && strings.HasPrefix(r.URL.Path, preview.MediaPrefix) {
+				prevSvc.ServeHTTP(w, r)
+				return
+			}
+			if r.URL.Path == "/local/catalog.json" {
+				if r.Method != http.MethodGet && r.Method != http.MethodHead {
+					w.Header().Set("Allow", "GET, HEAD")
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				var body []byte
+				if catStore != nil {
+					body = catStore.RawData()
+				}
+				if len(body) == 0 {
+					body = []byte("[]")
+				}
+				etag := computeETag(body)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache")
+				w.Header().Set("ETag", etag)
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				if r.Method == http.MethodHead {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				_, _ = w.Write(body)
+				return
+			}
+			w.Header().Set("Content-Security-Policy", strictCSP)
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func ifNoneMatchMatches(header, etag string) bool {
+	if strings.TrimSpace(header) == "" {
+		return false
+	}
+	norm := func(s string) string {
+		s = strings.TrimSpace(s)
+		if strings.HasPrefix(s, "W/") || strings.HasPrefix(s, "w/") {
+			s = strings.TrimSpace(s[2:])
+		}
+		return s
+	}
+	target := norm(etag)
+	for _, part := range strings.Split(header, ",") {
+		p := strings.TrimSpace(part)
+		if p == "*" || norm(p) == target {
+			return true
+		}
+	}
+	return false
 }
 
 // Run boots SpinShare Browser with single-instance coordination, maintenance control server,
@@ -118,12 +292,15 @@ func Run(opts RunOptions) int {
 		time.Sleep(150 * time.Millisecond)
 	}
 	defer instMutex.Release()
-	// Ensure gateMutex is released once runtime.json is published (or on error).
+	// Release gateMutex exactly once after application/main window startup (or on error).
+	var releaseGateOnce sync.Once
 	releaseGate := func() {
-		if gateMutex != nil {
-			gateMutex.Release()
-			gateMutex = nil
-		}
+		releaseGateOnce.Do(func() {
+			if gateMutex != nil {
+				gateMutex.Release()
+				gateMutex = nil
+			}
+		})
 	}
 	defer releaseGate()
 
@@ -150,6 +327,7 @@ func Run(opts RunOptions) int {
 	var (
 		svc        *BackendService
 		auSvc      *autoupdate.Service
+		instMgr    *installer.Manager
 		exitingMu  sync.Mutex
 		exiting    bool
 		quitOnce   sync.Once
@@ -165,10 +343,13 @@ func Run(opts RunOptions) int {
 	})
 	_ = catStore.Load()
 
-	instMgr := installer.NewManager(cfgStore, installer.ManagerOptions{
+	instMgr = installer.NewManager(cfgStore, installer.ManagerOptions{
 		OnJobUpdate: func(snap installer.JobSnapshot) {
 			if svc != nil {
 				svc.emit("job:updated", snap)
+			}
+			if !snap.State.IsActive() && auSvc != nil && instMgr != nil && instMgr.ActiveCount() == 0 {
+				go func() { _ = auSvc.RunIfPending() }()
 			}
 		},
 		OnInstallSuccess: func(songID int64, ref, srtbHash string) {
@@ -181,6 +362,9 @@ func Run(opts RunOptions) int {
 					"fileReference": ref,
 					"installedHash": srtbHash,
 				})
+			}
+			if auSvc != nil {
+				go func() { _ = auSvc.RunIfPending() }()
 			}
 		},
 	})
@@ -214,12 +398,19 @@ func Run(opts RunOptions) int {
 			WindowState: func() WindowState {
 				return WindowState{CustomChrome: false, Visible: false}
 			},
-			BeginExit: func() {
+			TryBeginExit: func() (int, bool) {
+				active, ok := instMgr.TryBeginExitIfIdle()
+				if !ok {
+					return active, false
+				}
 				exitingMu.Lock()
+				already := exiting
 				exiting = true
 				exitingMu.Unlock()
-				instMgr.BeginExit()
-				prevSvc.SetExiting()
+				if !already {
+					prevSvc.SetExiting()
+				}
+				return 0, true
 			},
 			QuitNow: func() {
 				quitOnce.Do(func() { close(quitSignal) })
@@ -242,16 +433,26 @@ func Run(opts RunOptions) int {
 
 	// Build Wails v3 desktop application.
 	var (
-		wailsApp      *application.App
-		mainWin       *application.WebviewWindow
-		tray          *application.SystemTray
-		trayOpenItem  *application.MenuItem
-		trayQuitItem  *application.MenuItem
-		dialogMu      sync.Mutex
-		pendingDialog *HostDialog
-		forceClose    bool
-		lastFailKey   string
-		bgStop        = make(chan struct{})
+		wailsApp        *application.App
+		mainWin         *application.WebviewWindow
+		tray            *application.SystemTray
+		trayOpenItem    *application.MenuItem
+		trayQuitItem    *application.MenuItem
+		dialogMu        sync.Mutex
+		pendingDialog   *HostDialog
+		forceClose      bool
+		lastFailKey     string
+		bgStop          = make(chan struct{})
+		bgStopOnce      sync.Once
+		winStateMu      sync.Mutex
+		hasLastWinState bool
+		lastWinState    WindowState
+		focusMu         sync.Mutex
+		lastFocusEmit   time.Time
+		resizeMu        sync.Mutex
+		resizeTimer     *time.Timer
+		startupDone     atomic.Bool
+		revealOnce      sync.Once
 	)
 
 	getWindowState := func() WindowState {
@@ -267,27 +468,114 @@ func Run(opts RunOptions) int {
 	}
 
 	emitWindowState := func() {
-		svc.emit("window:state", getWindowState())
+		st := getWindowState()
+		winStateMu.Lock()
+		if hasLastWinState && lastWinState == st {
+			winStateMu.Unlock()
+			return
+		}
+		lastWinState = st
+		hasLastWinState = true
+		winStateMu.Unlock()
+		svc.emit("window:state", st)
 	}
 
 	saveWindowGeometry := func() {
 		if mainWin == nil {
 			return
 		}
-		maxed := mainWin.IsMaximised()
 		cur := cfgStore.Snapshot().WindowSize
-		if maxed {
-			w, h := 1320, 860
-			if cur != nil {
-				w, h = cur.Width, cur.Height
-			}
-			_, _ = cfgStore.SetWindowSize(&config.WindowSize{Width: w, Height: h, Maximized: true})
-		} else if !mainWin.IsMinimised() && mainWin.IsVisible() {
-			w, h := mainWin.Size()
-			if w >= 600 && h >= 400 {
-				_, _ = cfgStore.SetWindowSize(&config.WindowSize{Width: w, Height: h, Maximized: false})
+		w, h := 1320, 860
+		if cur != nil && cur.Width >= 600 && cur.Height >= 400 {
+			w, h = cur.Width, cur.Height
+		}
+
+		var maxed bool
+		var gotPlacement bool
+		if native := mainWin.NativeWindow(); native != nil {
+			dipW, dipH, plMaxed, ok := readWindowPlacementDIP(uintptr(native))
+			if ok {
+				gotPlacement = true
+				maxed = plMaxed || mainWin.IsMaximised()
+				if dipW >= 600 && dipH >= 400 && dipW <= 32768 && dipH <= 32768 {
+					w, h = dipW, dipH
+				}
 			}
 		}
+		if !gotPlacement {
+			maxed = mainWin.IsMaximised()
+			if !maxed && !mainWin.IsMinimised() && mainWin.IsVisible() {
+				sw, sh := mainWin.Size()
+				if sw >= 600 && sh >= 400 && sw <= 32768 && sh <= 32768 {
+					w, h = sw, sh
+				}
+			}
+		}
+
+		if cur != nil && cur.Width == w && cur.Height == h && cur.Maximized == maxed {
+			return
+		}
+		_, _ = cfgStore.SetWindowSize(&config.WindowSize{Width: w, Height: h, Maximized: maxed})
+	}
+
+	scheduleSaveWindowGeometry := func() {
+		if !startupDone.Load() {
+			return
+		}
+		resizeMu.Lock()
+		if resizeTimer != nil {
+			resizeTimer.Stop()
+		}
+		resizeTimer = time.AfterFunc(resizeSaveDebounceWindow, func() {
+			saveWindowGeometry()
+		})
+		resizeMu.Unlock()
+	}
+
+	stopPendingResizeSave := func() {
+		resizeMu.Lock()
+		if resizeTimer != nil {
+			resizeTimer.Stop()
+			resizeTimer = nil
+		}
+		resizeMu.Unlock()
+	}
+
+	// Atomically claim exit state when idle (zero-force-kill maintenance & exit contract).
+	// Always verify instMgr.TryBeginExitIfIdle() even when exiting==true (e.g. during "wait for
+	// active downloads to finish then quit") so maintenance shutdown never cancels live jobs!
+	tryBeginIdleExit := func() (int, bool) {
+		active, ok := instMgr.TryBeginExitIfIdle()
+		if !ok {
+			return active, false
+		}
+		exitingMu.Lock()
+		already := exiting
+		exiting = true
+		exitingMu.Unlock()
+		if !already {
+			prevSvc.SetExiting()
+			if trayQuitItem != nil {
+				trayQuitItem.SetEnabled(false)
+			}
+			svc.emit("app:exiting", true)
+		}
+		return 0, true
+	}
+
+	quitAppAsync := func() {
+		go func() {
+			stopPendingResizeSave()
+			if startupDone.Load() {
+				saveWindowGeometry()
+			}
+			exitingMu.Lock()
+			forceClose = true
+			exitingMu.Unlock()
+			if wailsApp != nil {
+				wailsApp.Quit()
+			}
+		}()
 	}
 
 	beginGracefulExit := func() {
@@ -310,7 +598,10 @@ func Run(opts RunOptions) int {
 			for instMgr.ActiveCount() > 0 {
 				time.Sleep(150 * time.Millisecond)
 			}
-			saveWindowGeometry()
+			stopPendingResizeSave()
+			if startupDone.Load() {
+				saveWindowGeometry()
+			}
 			exitingMu.Lock()
 			forceClose = true
 			exitingMu.Unlock()
@@ -320,15 +611,50 @@ func Run(opts RunOptions) int {
 		}()
 	}
 
+	// Determine initial window size & maximized state (fresh install starts maximized!).
+	savedWS := cfgStore.Snapshot().WindowSize
+	initW, initH := 1320, 860
+	startState := application.WindowStateMaximised
+	if savedWS != nil {
+		if savedWS.Width >= 600 {
+			initW = savedWS.Width
+		}
+		if savedWS.Height >= 400 {
+			initH = savedWS.Height
+		}
+		if !savedWS.Maximized {
+			startState = application.WindowStateNormal
+		}
+	}
+	wantMaximised := startState == application.WindowStateMaximised
+
+	revealInitialWindow := func() {
+		revealOnce.Do(func() {
+			if wantMaximised && mainWin != nil {
+				mainWin.Maximise()
+				mainWin.Show()
+				mainWin.Focus()
+			}
+			startupDone.Store(true)
+			emitWindowState()
+			releaseGate()
+		})
+	}
+
 	showMainWindow := func() {
 		DismissQuietToast()
 		if mainWin == nil {
 			return
 		}
+		if !startupDone.Load() {
+			revealInitialWindow()
+		}
 		if mainWin.IsMinimised() {
 			mainWin.UnMinimise()
 		}
-		mainWin.Show()
+		if !mainWin.IsVisible() {
+			mainWin.Show()
+		}
 		mainWin.Focus()
 		emitWindowState()
 	}
@@ -336,6 +662,10 @@ func Run(opts RunOptions) int {
 	hideToTray := func() {
 		if mainWin == nil {
 			return
+		}
+		stopPendingResizeSave()
+		if startupDone.Load() {
+			saveWindowGeometry()
 		}
 		mainWin.Hide()
 		emitWindowState()
@@ -350,7 +680,7 @@ func Run(opts RunOptions) int {
 		}
 	}
 
-	showHostDialog := func(kind, message string) {
+	showHostDialog := func(kind, message string) *HostDialog {
 		id, _ := fsguard.RandomHex(8)
 		dlg := &HostDialog{
 			ID:         id,
@@ -360,8 +690,27 @@ func Run(opts RunOptions) int {
 		}
 		dialogMu.Lock()
 		pendingDialog = dlg
+		cp := *dlg
 		dialogMu.Unlock()
-		svc.emit("app:dialog", dlg)
+		svc.emit("app:dialog", &cp)
+		return &cp
+	}
+
+	requestExit := func(surfaceWindowIfBusy bool) *HostDialog {
+		exitingMu.Lock()
+		alreadyExiting := exiting
+		exitingMu.Unlock()
+		if alreadyExiting {
+			return nil
+		}
+		if _, ok := tryBeginIdleExit(); ok {
+			quitAppAsync()
+			return nil
+		}
+		if surfaceWindowIfBusy {
+			showMainWindow()
+		}
+		return showHostDialog("exit", "")
 	}
 
 	requestClose := func() {
@@ -376,11 +725,7 @@ func Run(opts RunOptions) int {
 		case "tray":
 			hideToTray()
 		case "exit":
-			if instMgr.ActiveCount() > 0 {
-				showHostDialog("exit", "")
-			} else {
-				beginGracefulExit()
-			}
+			requestExit(false)
 		default: // "ask"
 			showHostDialog("close", "")
 		}
@@ -391,7 +736,6 @@ func Run(opts RunOptions) int {
 		case "minimize":
 			if mainWin != nil {
 				mainWin.Minimise()
-				emitWindowState()
 			}
 		case "maximize":
 			if mainWin != nil {
@@ -400,7 +744,6 @@ func Run(opts RunOptions) int {
 				} else {
 					mainWin.Maximise()
 				}
-				emitWindowState()
 			}
 		case "close":
 			requestClose()
@@ -409,11 +752,7 @@ func Run(opts RunOptions) int {
 		case "hide":
 			hideToTray()
 		case "exit":
-			if instMgr.ActiveCount() > 0 {
-				showHostDialog("exit", "")
-			} else {
-				beginGracefulExit()
-			}
+			requestExit(false)
 		default:
 			return errors.New("unknown window action: " + action)
 		}
@@ -426,15 +765,15 @@ func Run(opts RunOptions) int {
 		WindowState:  getWindowState,
 		WindowAction: windowAction,
 		ShowWindow:   showMainWindow,
-		BeginExit: func() {
-			instMgr.BeginExit()
-			prevSvc.SetExiting()
-		},
+		TryBeginExit: tryBeginIdleExit,
 		QuitNow: func() {
+			stopPendingResizeSave()
+			if startupDone.Load() {
+				saveWindowGeometry()
+			}
 			exitingMu.Lock()
 			forceClose = true
 			exitingMu.Unlock()
-			saveWindowGeometry()
 			if wailsApp != nil {
 				wailsApp.Quit()
 			}
@@ -445,31 +784,7 @@ func Run(opts RunOptions) int {
 	}
 	defer ctrl.Close()
 
-	// Asset middleware: serves /media/preview/<token> read-only OGG streams, zero-copy
-	// /local/catalog.json for cached charts, and attaches strict CSP to all HTML/UI assets.
-	assetMiddleware := func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, preview.MediaPrefix) {
-				prevSvc.ServeHTTP(w, r)
-				return
-			}
-			if r.URL.Path == "/local/catalog.json" && r.Method == http.MethodGet {
-				w.Header().Set("Content-Type", "application/json; charset=utf-8")
-				w.Header().Set("Cache-Control", "no-store")
-				w.Header().Set("X-Content-Type-Options", "nosniff")
-				raw := catStore.RawData()
-				if len(raw) == 0 {
-					_, _ = w.Write([]byte("[]"))
-					return
-				}
-				_, _ = w.Write(raw)
-				return
-			}
-			w.Header().Set("Content-Security-Policy", strictCSP)
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			next.ServeHTTP(w, r)
-		})
-	}
+	assetMiddleware := newAssetMiddleware(catStore, prevSvc)
 
 	wailsApp = application.New(application.Options{
 		Name:        version.AppName,
@@ -488,7 +803,8 @@ func Run(opts RunOptions) int {
 			WebviewUserDataPath:           wv2Profile,
 		},
 		OnShutdown: func() {
-			close(bgStop)
+			bgStopOnce.Do(func() { close(bgStop) })
+			stopPendingResizeSave()
 			svc.killLoginHelper()
 			DismissQuietToast()
 			instMgr.Close()
@@ -496,23 +812,10 @@ func Run(opts RunOptions) int {
 		},
 	})
 
-	// Determine initial window size & maximized state (fresh install starts maximized!).
-	savedWS := cfgStore.Snapshot().WindowSize
-	initW, initH := 1320, 860
-	startState := application.WindowStateMaximised
-	if savedWS != nil {
-		if savedWS.Width >= 600 {
-			initW = savedWS.Width
-		}
-		if savedWS.Height >= 400 {
-			initH = savedWS.Height
-		}
-		if !savedWS.Maximized {
-			startState = application.WindowStateNormal
-		}
-	}
-
-	mainWin = wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
+	// For maximized startup, create the window hidden in normal centered state so Wails does NOT
+	// clobber the maximized placement with WindowCentered/setPosition during w.run(), and so the
+	// unmaximized restore rect (rcNormalPosition) stays cleanly centered on screen.
+	winOpts := application.WebviewWindowOptions{
 		Name:                       "main",
 		Title:                      version.AppName,
 		Width:                      initW,
@@ -520,7 +823,9 @@ func Run(opts RunOptions) int {
 		MinWidth:                   600,
 		MinHeight:                  400,
 		Frameless:                  true,
-		StartState:                 startState,
+		StartState:                 application.WindowStateNormal,
+		InitialPosition:            application.WindowCentered,
+		Hidden:                     wantMaximised,
 		BackgroundColour:           application.NewRGB(16, 17, 20), // #101114
 		DevToolsEnabled:            false,
 		DefaultContextMenuDisabled: true,
@@ -541,25 +846,70 @@ func Run(opts RunOptions) int {
 				application.CoreWebView2PermissionKindClipboardRead:     application.CoreWebView2PermissionStateDeny,
 			},
 		},
-	})
+	}
+	mainWin = wailsApp.Window.NewWithOptions(winOpts)
 
 	mainWin.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		exitingMu.Lock()
-		fc := forceClose
+		allowClose := forceClose
 		exitingMu.Unlock()
-		if fc {
+		if allowClose {
 			return
 		}
 		e.Cancel()
 		requestClose()
 	})
-	mainWin.OnWindowEvent(events.Common.WindowMaximise, func(_ *application.WindowEvent) { emitWindowState() })
-	mainWin.OnWindowEvent(events.Common.WindowUnMaximise, func(_ *application.WindowEvent) { emitWindowState() })
-	mainWin.OnWindowEvent(events.Common.WindowMinimise, func(_ *application.WindowEvent) { emitWindowState() })
-	mainWin.OnWindowEvent(events.Common.WindowRestore, func(_ *application.WindowEvent) { emitWindowState() })
+	mainWin.OnWindowEvent(events.Common.WindowMaximise, func(_ *application.WindowEvent) {
+		emitWindowState()
+		if startupDone.Load() {
+			saveWindowGeometry()
+		}
+	})
+	mainWin.OnWindowEvent(events.Common.WindowUnMaximise, func(_ *application.WindowEvent) {
+		emitWindowState()
+		if startupDone.Load() {
+			saveWindowGeometry()
+		}
+	})
+	mainWin.OnWindowEvent(events.Common.WindowMinimise, func(_ *application.WindowEvent) {
+		emitWindowState()
+	})
+	mainWin.OnWindowEvent(events.Common.WindowRestore, func(_ *application.WindowEvent) {
+		emitWindowState()
+		if startupDone.Load() {
+			saveWindowGeometry()
+		}
+	})
+	mainWin.OnWindowEvent(events.Common.WindowDidResize, func(_ *application.WindowEvent) {
+		scheduleSaveWindowGeometry()
+	})
 	mainWin.OnWindowEvent(events.Common.WindowFocus, func(_ *application.WindowEvent) {
 		DismissQuietToast()
+		now := time.Now()
+		focusMu.Lock()
+		if !lastFocusEmit.IsZero() && now.Sub(lastFocusEmit) < focusEventDebounceWindow {
+			focusMu.Unlock()
+			return
+		}
+		lastFocusEmit = now
+		focusMu.Unlock()
 		svc.emit("window:focus", true)
+	})
+	mainWin.OnWindowEvent(events.Common.WindowRuntimeReady, func(_ *application.WindowEvent) {
+		revealInitialWindow()
+	})
+	// Fallback after WebView2 navigation completes (guaranteed after setupChromium() + w.center()),
+	// so revealInitialWindow() never re-enters pumpUntilInited() on slow cold boots.
+	mainWin.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(_ *application.WindowEvent) {
+		revealInitialWindow()
+	})
+
+	// Release single-instance / maintenance gate only after Wails ApplicationStarted so rapid
+	// second-instance launches never race ahead of the main window being ready to wake.
+	wailsApp.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
+		if !wantMaximised {
+			revealInitialWindow()
+		}
 	})
 
 	// Build System Tray with 2 localized menu items matching v2.4.0.
@@ -569,12 +919,7 @@ func Run(opts RunOptions) int {
 	})
 	trayMenu.AddSeparator()
 	trayQuitItem = trayMenu.Add("Quit app").OnClick(func(_ *application.Context) {
-		if instMgr.ActiveCount() > 0 {
-			showMainWindow()
-			showHostDialog("exit", "")
-		} else {
-			beginGracefulExit()
-		}
+		requestExit(true)
 	})
 	updateTrayLabels := func(lang string) {
 		if lang == "zh-CN" {
@@ -597,7 +942,6 @@ func Run(opts RunOptions) int {
 	tray.SetTooltip(version.AppName)
 	tray.SetMenu(trayMenu)
 	tray.OnClick(showMainWindow)
-	tray.OnDoubleClick(showMainWindow)
 
 	svc.setHostCallbacks(HostCallbacks{
 		EmitEvent: func(name string, payload any) {
@@ -614,16 +958,30 @@ func Run(opts RunOptions) int {
 			if initialDir != "" {
 				d.SetDirectory(initialDir)
 			}
-			return d.PromptForSingleSelection()
+			chosen, err := d.PromptForSingleSelection()
+			if err != nil {
+				if isDialogCancelledError(err) {
+					return "", nil
+				}
+				return "", err
+			}
+			return chosen, nil
 		},
 		PromptZipFile: func(title string) (string, error) {
-			return wailsApp.Dialog.OpenFile().
+			chosen, err := wailsApp.Dialog.OpenFile().
 				SetTitle(title).
 				CanChooseFiles(true).
 				CanChooseDirectories(false).
 				AddFilter("SpinShare Chart Archive (*.zip)", "*.zip").
 				AttachToWindow(mainWin).
 				PromptForSingleSelection()
+			if err != nil {
+				if isDialogCancelledError(err) {
+					return "", nil
+				}
+				return "", err
+			}
+			return chosen, nil
 		},
 		PendingDialog: func() *HostDialog {
 			dialogMu.Lock()
@@ -634,53 +992,70 @@ func Run(opts RunOptions) int {
 			cp := *pendingDialog
 			return &cp
 		},
-		ResolveHostDialog: func(id, action string, remember bool) error {
+		ResolveHostDialog: func(id, action string, remember bool) (*HostDialog, error) {
 			dialogMu.Lock()
 			dlg := pendingDialog
 			if dlg == nil || dlg.ID != id {
+				var cur *HostDialog
+				if dlg != nil {
+					cp := *dlg
+					cur = &cp
+				}
 				dialogMu.Unlock()
-				return nil
+				return cur, nil
 			}
 			pendingDialog = nil
 			dialogMu.Unlock()
-			svc.emit("app:dialog", nil)
 
 			switch dlg.Kind {
 			case "close":
 				switch action {
 				case "tray":
+					svc.emit("app:dialog", nil)
 					if remember {
 						if updated, err := cfgStore.SetCloseBehavior("tray"); err == nil {
 							svc.emit("config:updated", updated)
 						}
 					}
 					hideToTray()
+					return nil, nil
 				case "exit":
 					if remember {
 						if updated, err := cfgStore.SetCloseBehavior("exit"); err == nil {
 							svc.emit("config:updated", updated)
 						}
 					}
-					if instMgr.ActiveCount() > 0 {
-						showHostDialog("exit", "")
-					} else {
-						beginGracefulExit()
+					if nextDlg := requestExit(false); nextDlg != nil {
+						return nextDlg, nil
 					}
+					svc.emit("app:dialog", nil)
+					return nil, nil
+				default:
+					svc.emit("app:dialog", nil)
+					return nil, nil
 				}
 			case "exit":
+				svc.emit("app:dialog", nil)
 				if action == "wait_exit" || action == "exit" {
 					beginGracefulExit()
 				}
+				return nil, nil
+			default:
+				svc.emit("app:dialog", nil)
+				return nil, nil
 			}
-			return nil
 		},
 		UpdateTrayLang: updateTrayLabels,
 	})
 
-	// Background low-priority 12-hour catalog sync + auto-update + quiet tray toast loop.
+	// Background low-priority 12-hour catalog sync + periodic session renew + auto-update + quiet tray toast loop.
 	go func() {
 		ticker := time.NewTicker(bgSyncPollInterval)
 		defer ticker.Stop()
+		var (
+			nextRenewAttempt time.Time
+			renewFailCount   int
+		)
 		for {
 			select {
 			case <-bgStop:
@@ -692,6 +1067,25 @@ func Run(opts RunOptions) int {
 				if isExiting {
 					continue
 				}
+
+				// Periodic proactive session renewal with backoff for long-running tray sessions (>7d).
+				now := time.Now()
+				if (nextRenewAttempt.IsZero() || !now.Before(nextRenewAttempt)) &&
+					sessStore.NeedsProactiveRenew(now.Unix()) &&
+					!winutil.ShouldDeferBackgroundSync() {
+					if sessStore.TryAutoRenew(context.Background(), false, 0) {
+						renewFailCount = 0
+						nextRenewAttempt = time.Now().Add(10 * time.Minute)
+					} else {
+						idx := renewFailCount
+						if idx >= len(renewBackoffSchedule) {
+							idx = len(renewBackoffSchedule) - 1
+						}
+						renewFailCount++
+						nextRenewAttempt = time.Now().Add(renewBackoffSchedule[idx])
+					}
+				}
+
 				st := catStore.Status()
 				if !st.Stale || st.RetryAfterSeconds > 0 || st.AutomaticRetryAfterSeconds > 0 {
 					continue
@@ -737,9 +1131,6 @@ func Run(opts RunOptions) int {
 			}
 		}
 	}()
-
-	// Startup handshake complete — release maintenance gate before entering GUI message loop.
-	releaseGate()
 
 	if err := wailsApp.Run(); err != nil {
 		showStartupError(opts.NoBrowser, "Desktop window host failed: "+err.Error())

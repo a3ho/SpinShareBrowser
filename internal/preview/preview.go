@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,16 +23,17 @@ import (
 )
 
 const (
-	MaxSRTBBytes      = 32 * 1024 * 1024
-	MaxAudioBytes     = 256 * 1024 * 1024
-	MinAudioBytes     = 58
-	LookupTimeout     = 12 * time.Second
-	MaxCachedTokens   = 32
-	TokenTTL          = 6 * time.Hour
-	MaxResolvers      = 2
-	MaxStreams        = 4
-	DefaultSRTBURLFmt = "https://spinshare.b-cdn.net/uploads/srtb/%s.srtb"
-	MediaPrefix       = "/media/preview/"
+	MaxSRTBBytes           = 32 * 1024 * 1024
+	MaxAudioBytes          = 256 * 1024 * 1024
+	MaxOpenRangeChunkBytes = 2 * 1024 * 1024
+	MinAudioBytes          = 58
+	LookupTimeout          = 12 * time.Second
+	MaxCachedTokens        = 32
+	TokenTTL               = 6 * time.Hour
+	MaxResolvers           = 2
+	MaxStreams             = 4
+	DefaultSRTBURLFmt      = "https://spinshare.b-cdn.net/uploads/srtb/%s.srtb"
+	MediaPrefix            = "/media/preview/"
 )
 
 var (
@@ -49,6 +51,9 @@ type PreviewError struct {
 }
 
 func (e *PreviewError) Error() string {
+	if e.Code != "" && e.Message != "" {
+		return e.Code + ": " + e.Message
+	}
 	if e.Message != "" {
 		return e.Message
 	}
@@ -162,6 +167,9 @@ func (s *Service) Resolve(ctx context.Context, fileReference, updateHash string)
 		cacheKey = ref + "|" + hash + "|" + rev
 	}
 
+	var candToken, candPath string
+	var candSig fileSig
+	var candHit bool
 	s.mu.RLock()
 	if s.exiting {
 		s.mu.RUnlock()
@@ -170,14 +178,29 @@ func (s *Service) Resolve(ctx context.Context, fileReference, updateHash string)
 	if cacheKey != "" {
 		if tok, ok := s.byKey[cacheKey]; ok {
 			if entry := s.byToken[tok]; entry != nil && time.Now().Before(entry.expiresAt) {
-				if sig, err := inspectValidOgg(entry.path); err == nil && sig == entry.sig {
-					s.mu.RUnlock()
-					return ResolveResult{URL: MediaPrefix + tok, Token: tok}, nil
-				}
+				candToken = tok
+				candPath = entry.path
+				candSig = entry.sig
+				candHit = true
 			}
 		}
 	}
 	s.mu.RUnlock()
+
+	if candHit {
+		if sig, err := inspectValidOgg(candPath); err == nil && sig == candSig {
+			s.mu.Lock()
+			if s.exiting {
+				s.mu.Unlock()
+				return ResolveResult{}, &PreviewError{Code: "shutting_down", Message: "application is exiting"}
+			}
+			if _, ok := s.byToken[candToken]; ok {
+				s.touchTokenLocked(candToken)
+			}
+			s.mu.Unlock()
+			return ResolveResult{URL: MediaPrefix + candToken, Token: candToken}, nil
+		}
+	}
 
 	select {
 	case s.resolveSem <- struct{}{}:
@@ -220,29 +243,87 @@ func (s *Service) Resolve(ctx context.Context, fileReference, updateHash string)
 		s.mu.Unlock()
 		return ResolveResult{}, &PreviewError{Code: "shutting_down", Message: "application is exiting"}
 	}
-	s.byToken[tok] = entry
 	if cacheKey != "" {
+		if prevTok, exists := s.byKey[cacheKey]; exists && prevTok != tok {
+			s.removeTokenLocked(prevTok)
+		}
 		s.byKey[cacheKey] = tok
 	}
-	s.tokenOrder = append(s.tokenOrder, tok)
+	s.byToken[tok] = entry
+	s.touchTokenLocked(tok)
 	for len(s.tokenOrder) > MaxCachedTokens {
-		old := s.tokenOrder[0]
-		s.tokenOrder = s.tokenOrder[1:]
-		if oe, ok := s.byToken[old]; ok {
-			if oe.cacheKey != "" && s.byKey[oe.cacheKey] == old {
-				delete(s.byKey, oe.cacheKey)
-			}
-			delete(s.byToken, old)
-		}
+		oldest := s.tokenOrder[0]
+		s.removeTokenLocked(oldest)
 	}
 	s.mu.Unlock()
 
 	return ResolveResult{URL: MediaPrefix + tok, Token: tok}, nil
 }
 
+func (s *Service) touchTokenLocked(tok string) {
+	for i, existing := range s.tokenOrder {
+		if existing == tok {
+			s.tokenOrder = append(s.tokenOrder[:i], s.tokenOrder[i+1:]...)
+			break
+		}
+	}
+	s.tokenOrder = append(s.tokenOrder, tok)
+}
+
+func (s *Service) removeTokenLocked(tok string) {
+	for i, existing := range s.tokenOrder {
+		if existing == tok {
+			s.tokenOrder = append(s.tokenOrder[:i], s.tokenOrder[i+1:]...)
+			break
+		}
+	}
+	if oe, ok := s.byToken[tok]; ok {
+		if oe.cacheKey != "" && s.byKey[oe.cacheKey] == tok {
+			delete(s.byKey, oe.cacheKey)
+		}
+		delete(s.byToken, tok)
+	}
+}
+
+// parseOpenEndedByteRange parses a single open-ended HTTP byte range header ("bytes=<start>-").
+// Returns (start, true) if and only if the Range header is a single open-ended byte range.
+func parseOpenEndedByteRange(hdr string) (int64, bool) {
+	s := strings.TrimSpace(hdr)
+	if !strings.HasPrefix(s, "bytes=") {
+		return 0, false
+	}
+	spec := strings.TrimSpace(strings.TrimPrefix(s, "bytes="))
+	if spec == "" || strings.ContainsRune(spec, ',') {
+		return 0, false
+	}
+	parts := strings.Split(spec, "-")
+	if len(parts) != 2 {
+		return 0, false
+	}
+	startStr := strings.TrimSpace(parts[0])
+	endStr := strings.TrimSpace(parts[1])
+	if startStr == "" || endStr != "" {
+		return 0, false
+	}
+	start, err := strconv.ParseInt(startStr, 10, 64)
+	if err != nil || start < 0 {
+		return 0, false
+	}
+	return start, true
+}
+
 // ServeHTTP serves GET/HEAD /media/preview/<48-hex-token> read-only with native HTTP Range
-// support via http.ServeContent. Re-verifies file signature and OggS magic on every request.
+// support. Open-ended single ranges (Range: bytes=start-) are capped to 2 MiB per response
+// to prevent Wails AssetServer from buffering up to 256 MiB OGG streams in RAM.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	exiting := s.exiting
+	s.mu.RUnlock()
+	if exiting {
+		http.Error(w, "service shutting down", http.StatusServiceUnavailable)
+		return
+	}
+
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -257,9 +338,17 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.RLock()
+	s.mu.Lock()
+	if s.exiting {
+		s.mu.Unlock()
+		http.Error(w, "service shutting down", http.StatusServiceUnavailable)
+		return
+	}
 	entry := s.byToken[tok]
-	s.mu.RUnlock()
+	if entry != nil && !time.Now().After(entry.expiresAt) {
+		s.touchTokenLocked(tok)
+	}
+	s.mu.Unlock()
 	if entry == nil || time.Now().After(entry.expiresAt) {
 		http.NotFound(w, r)
 		return
@@ -305,6 +394,31 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	w.Header().Set("Accept-Ranges", "bytes")
+
+	if start, ok := parseOpenEndedByteRange(r.Header.Get("Range")); ok {
+		if start >= sig.Size {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", sig.Size))
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		end := start + MaxOpenRangeChunkBytes - 1
+		if end >= sig.Size {
+			end = sig.Size - 1
+		}
+		length := end - start + 1
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, sig.Size))
+		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
+		w.WriteHeader(http.StatusPartialContent)
+		if r.Method == http.MethodGet {
+			if _, err := f.Seek(start, io.SeekStart); err != nil {
+				return
+			}
+			_, _ = io.CopyN(w, f, length)
+		}
+		return
+	}
+
 	http.ServeContent(w, r, "preview.ogg", time.Unix(0, sig.MtimeNS), f)
 }
 

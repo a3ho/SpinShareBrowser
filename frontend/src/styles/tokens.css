@@ -117,11 +117,17 @@
     --z-back-to-top: 35;
     --z-dock: 40;
     --z-banner: 45;
-    --z-popover: 60;
-    --z-toast: 70;
-    --z-select: 80;
-    --z-modal: 90;
+    --z-modal: 60;
+    --z-modal-nested: 70;
+    --z-modal-blocking: 80;
+    --z-popover: 110;
+    --z-select: 120;
+    --z-toast: 130;
     --z-flight: 1000;
+  }
+
+  :root[data-dock-open='true'] {
+    --content-bottom: 120px;
   }
 
   @media (min-width: 1900px) {

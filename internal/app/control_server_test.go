@@ -1,9 +1,11 @@
 package app
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,12 +24,20 @@ func TestControlServerHealthBusyRefusalAndAuth(t *testing.T) {
 	_, _ = fsguard.EnsureOwnerMarker(tempDir, "temp")
 
 	var activeJobs atomic.Int32
-	activeJobs.Store(1)
+	activeJobs.Store(2)
 	var woken atomic.Bool
+	var quitCalled atomic.Bool
 
 	ctrl, err := StartControlServer(stateDir, tempDir, ControlHooks{
 		ActiveJobs: func() int { return int(activeJobs.Load()) },
 		ShowWindow: func() { woken.Store(true) },
+		TryBeginExit: func() (int, bool) {
+			if n := int(activeJobs.Load()); n > 0 {
+				return n, false
+			}
+			return 0, true
+		},
+		QuitNow: func() { quitCalled.Store(true) },
 	})
 	if err != nil {
 		t.Fatalf("StartControlServer: %v", err)
@@ -56,12 +66,56 @@ func TestControlServerHealthBusyRefusalAndAuth(t *testing.T) {
 		t.Fatal("expected ShowWindow to be called by WakeExistingInstance")
 	}
 
-	// Hold the instance mutex in another goroutine? Since mutexes are thread-bound on Windows,
-	// verify maintenance returns ExitBusy (10) when activeJobs > 0 by simulating a separate thread lock.
-	// First confirm runtime.json is readable as schemaVersion 2.
 	rt, err := config.ReadRuntime(stateDir, "")
 	if err != nil || rt.SchemaVersion != config.RuntimeSchemaVer {
 		t.Fatalf("ReadRuntime failed: %+v err=%v", rt, err)
+	}
+
+	postControl := func(path string) (*http.Response, map[string]any) {
+		req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+itoa(ctrl.Port())+path, strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-SpinShare-Native", "1")
+		req.Header.Set("X-SpinShare-Key", rt.ControlToken)
+		req.Header.Set("Content-Type", "application/json")
+		r, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		return r, body
+	}
+
+	// Both /v1/shutdown and /v1/desktop/exit must atomically reject with 409 Conflict when jobs are active.
+	for _, ep := range []string{"/v1/shutdown", "/v1/desktop/exit"} {
+		r, body := postControl(ep)
+		if r.StatusCode != http.StatusConflict {
+			t.Fatalf("POST %s while busy: got HTTP %d, want 409", ep, r.StatusCode)
+		}
+		if body["error"] != "busy" || int(body["activeJobs"].(float64)) != 2 {
+			t.Fatalf("POST %s busy payload mismatch: %+v", ep, body)
+		}
+	}
+	time.Sleep(80 * time.Millisecond)
+	if quitCalled.Load() {
+		t.Fatal("QuitNow must NOT be called when TryBeginExit rejects")
+	}
+
+	// Once idle, /v1/shutdown must succeed with 202 Accepted and invoke QuitNow.
+	activeJobs.Store(0)
+	r, body := postControl("/v1/shutdown")
+	if r.StatusCode != http.StatusAccepted || body["ok"] != true {
+		t.Fatalf("POST /v1/shutdown while idle: status=%d body=%+v", r.StatusCode, body)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for !quitCalled.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !quitCalled.Load() {
+		t.Fatal("expected QuitNow to be invoked after idle /v1/shutdown")
 	}
 
 	// Verify ControlServer.Close removes runtime.json cleanly.

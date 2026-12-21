@@ -114,6 +114,67 @@ type ChartSummary struct {
 	Title         string `json:"title"`
 }
 
+// UnmarshalJSON tolerates PHP field type drift (bool/number/string/null) on individual fields.
+func (c *ChartSummary) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ID            json.RawMessage `json:"id"`
+		FileReference json.RawMessage `json:"fileReference"`
+		UpdateHash    json.RawMessage `json:"updateHash"`
+		Title         json.RawMessage `json:"title"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*c = ChartSummary{
+		ID:            parseFlexInt64(raw.ID),
+		FileReference: parseFlexString(raw.FileReference),
+		UpdateHash:    parseFlexString(raw.UpdateHash),
+		Title:         parseFlexString(raw.Title),
+	}
+	return nil
+}
+
+func parseFlexInt64(raw json.RawMessage) int64 {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) || bytes.Equal(b, []byte("false")) || bytes.Equal(b, []byte("true")) {
+		return 0
+	}
+	var n int64
+	if err := json.Unmarshal(b, &n); err == nil {
+		return n
+	}
+	var f float64
+	if err := json.Unmarshal(b, &f); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		return int64(f)
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {
+			return parsed
+		}
+	}
+	return 0
+}
+
+func parseFlexString(raw json.RawMessage) string {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) || bytes.Equal(b, []byte("false")) || bytes.Equal(b, []byte("true")) {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		return s
+	}
+	// PHP occasionally serializes purely numeric titles/fields as JSON numbers.
+	if b[0] == '-' || (b[0] >= '0' && b[0] <= '9') {
+		var num json.Number
+		if err := json.Unmarshal(b, &num); err == nil {
+			return num.String()
+		}
+	}
+	return ""
+}
+
 // ProgressFunc is called when sync progress changes.
 type ProgressFunc func(Progress)
 
@@ -210,7 +271,15 @@ func (s *Store) loadLocked() error {
 
 	meta, err := parseMeta(rawMeta)
 	if err != nil {
-		return fmt.Errorf("charts_cache_error: %w", err)
+		// Corrupt or schema-mismatched charts-meta.json (file itself was readable as a safe regular file):
+		// replace with a clean empty metadata file so manual/automatic sync can rebuild instead of
+		// remaining permanently bricked with charts_cache_error.
+		freshMeta := Meta{SchemaVersion: MetaSchemaVersion}
+		if saveErr := s.saveMetaFile(freshMeta); saveErr != nil {
+			return fmt.Errorf("charts_cache_error: %w", saveErr)
+		}
+		s.applyLoadedLocked(freshMeta, nil, make(map[string]ChartSummary), 0, "")
+		return nil
 	}
 	var rawData json.RawMessage
 	var summaries map[string]ChartSummary
@@ -219,11 +288,25 @@ func (s *Store) loadLocked() error {
 	if meta.FetchedAt != nil {
 		dataBytes, err := fsguard.ReadSafeRegularFile(dataPath, MaxChartBytes)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				// Valid charts-meta.json with missing charts-data.json: preserve cooldown/backoff
+				// timestamps, clear FetchedAt, and mark loaded so sync can self-heal respecting cooldowns.
+				meta.FetchedAt = nil
+				_ = s.saveMetaFile(meta)
+				s.applyLoadedLocked(meta, nil, make(map[string]ChartSummary), 0, "")
+				return nil
+			}
+			// Preserve permission, lock, reparse-point, or hard-link errors explicitly.
 			return fmt.Errorf("charts_cache_error: %w", err)
 		}
 		summaries, count, err = parseChartArray(dataBytes)
 		if err != nil {
-			return fmt.Errorf("charts_cache_error: %w", err)
+			// Valid charts-meta.json with corrupt charts-data.json: preserve cooldown/backoff
+			// timestamps, clear FetchedAt, and allow cooldown-compliant resync self-healing.
+			meta.FetchedAt = nil
+			_ = s.saveMetaFile(meta)
+			s.applyLoadedLocked(meta, nil, make(map[string]ChartSummary), 0, "")
+			return nil
 		}
 		rawData = dataBytes
 		sum = fsguard.SHA256Bytes(dataBytes)
@@ -339,8 +422,13 @@ func (s *Store) applyLoadedLocked(meta Meta, rawData json.RawMessage, summaries 
 	now := s.nowFunc()
 	nowMS := now.UnixMilli()
 
-	// Clamp remaining cooldowns to guard against NTP clock rollbacks causing permanent lockout.
+	// Clamp future timestamps / remaining cooldowns to guard against NTP clock rollbacks.
 	clampedMeta := false
+	if meta.FetchedAt != nil && *meta.FetchedAt > nowMS {
+		clamped := nowMS
+		meta.FetchedAt = &clamped
+		clampedMeta = true
+	}
 	if meta.LastAttemptAt != nil {
 		remMS := (*meta.LastAttemptAt + ManualCooldownMS) - nowMS
 		if remMS > ManualCooldownMS {
@@ -787,6 +875,11 @@ func (s *Store) dialUpstream(ctx context.Context) (net.Conn, *url.URL, error) {
 func (s *Store) exchangeCharts(ctx context.Context, conn net.Conn, u *url.URL, channel string) (json.RawMessage, map[string]ChartSummary, int, string, error) {
 	const reqBody = `{"searchQuery":"","diffEasy":true,"diffNormal":true,"diffHard":true,"diffExpert":true,"diffXD":true,"diffRemiXD":true,"diffRatingFrom":0,"diffRatingTo":999,"showExplicit":true}`
 
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), strings.NewReader(reqBody))
 	if err != nil {
 		return nil, nil, 0, "charts_network_error", err
@@ -801,8 +894,12 @@ func (s *Store) exchangeCharts(ctx context.Context, conn net.Conn, u *url.URL, c
 
 	headerDeadline := time.Now().Add(HeaderTimeout)
 	_ = conn.SetDeadline(headerDeadline)
+	if err := ctx.Err(); err != nil {
+		_ = conn.SetDeadline(time.Now())
+		return nil, nil, 0, "charts_request_timeout", err
+	}
 	if err := req.Write(conn); err != nil {
-		if isTimeoutErr(err) {
+		if ctx.Err() != nil || isTimeoutErr(err) {
 			return nil, nil, 0, "charts_request_timeout", err
 		}
 		return nil, nil, 0, "charts_response_incomplete", err
@@ -811,7 +908,7 @@ func (s *Store) exchangeCharts(ctx context.Context, conn net.Conn, u *url.URL, c
 	br := bufio.NewReaderSize(conn, 64*1024)
 	resp, err := http.ReadResponse(br, req)
 	if err != nil {
-		if isTimeoutErr(err) {
+		if ctx.Err() != nil || isTimeoutErr(err) {
 			return nil, nil, 0, "charts_request_timeout", err
 		}
 		return nil, nil, 0, "charts_response_incomplete", err
@@ -854,6 +951,10 @@ func (s *Store) exchangeCharts(ctx context.Context, conn net.Conn, u *url.URL, c
 			stepTimeout = remaining
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(stepTimeout))
+		if err := ctx.Err(); err != nil {
+			_ = conn.SetDeadline(time.Now())
+			return nil, nil, 0, "charts_remote_timeout", err
+		}
 		n, readErr := resp.Body.Read(chunk)
 		if n > 0 {
 			wireReceived += int64(n)
@@ -953,20 +1054,25 @@ func parseChartArray(raw []byte) (map[string]ChartSummary, int, error) {
 		return nil, 0, err
 	}
 	summaries := make(map[string]ChartSummary, len(items))
+	validObjects := 0
 	for _, item := range items {
 		trimmed := bytes.TrimSpace(item)
 		if len(trimmed) == 0 || trimmed[0] != '{' {
-			return nil, 0, errors.New("catalog element is not a JSON object")
+			continue
 		}
 		var cs ChartSummary
 		if err := json.Unmarshal(trimmed, &cs); err != nil {
-			return nil, 0, err
+			continue
 		}
+		validObjects++
 		if cs.FileReference != "" {
 			summaries[strings.ToLower(cs.FileReference)] = cs
 		}
 	}
-	return summaries, len(items), nil
+	if len(items) > 0 && validObjects == 0 {
+		return nil, 0, errors.New("catalog array contains no valid chart objects")
+	}
+	return summaries, validObjects, nil
 }
 
 func parseMeta(raw []byte) (Meta, error) {
@@ -1081,8 +1187,15 @@ func maxInt64(a, b int64) int64 {
 
 func truncateErr(s string) string {
 	s = strings.TrimSpace(s)
-	if len(s) > 500 {
-		return s[:500]
+	if len(s) <= 500 {
+		return s
 	}
-	return s
+	cut := 0
+	for i := range s {
+		if i > 500 {
+			break
+		}
+		cut = i
+	}
+	return s[:cut]
 }

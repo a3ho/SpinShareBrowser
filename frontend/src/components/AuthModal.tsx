@@ -100,6 +100,29 @@ export const AuthModal: React.FC = () => {
     }
   }, [session.connected, visible, closeAuthModal]);
 
+  // Block background scroll & interaction while the full-stage onboarding screen is active.
+  useEffect(() => {
+    if (!isOnboarding) return;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    const bgEls = [
+      document.querySelector('main'),
+      document.querySelector('footer'),
+    ].filter((el): el is HTMLElement => el instanceof HTMLElement);
+    for (const el of bgEls) {
+      el.inert = true;
+    }
+    return () => {
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+      for (const el of bgEls) {
+        el.inert = false;
+      }
+    };
+  }, [isOnboarding]);
+
   if (!visible) return null;
 
   const isBusy = submitting || session.loginActive;
@@ -333,9 +356,9 @@ export const AuthModal: React.FC = () => {
               disabled={isBusy || !username.trim() || !password}
               data-testid="auth-submit-btn"
             >
-              {submitting ? t('auth.submitting') : t('auth.submit')}
+              {isBusy ? t('auth.submitting') : t('auth.submit')}
             </button>
-            {submitting && (
+            {isBusy && (
               <button
                 type="button"
                 className="btn-secondary"
@@ -443,8 +466,7 @@ export const AuthModal: React.FC = () => {
             <button
               type="button"
               className={styles.closeBtn}
-              aria-label={t('window.close')}
-              onClick={handleCloseModal}
+              aria-label={t('dialog.close')}
             >
               <IconClose size={15} />
             </button>

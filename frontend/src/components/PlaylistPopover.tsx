@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Popover from '@radix-ui/react-popover';
-import { sanitizeCoverURL } from '../lib/chartModel';
+import { sanitizeCoverURL, type ChartItem } from '../lib/chartModel';
 import { IconClose } from '../lib/icons';
 import { handleUpstreamError } from '../lib/upstreamErrors';
 import { useAppStore, useT } from '../stores/appStore';
@@ -23,6 +23,7 @@ export const PlaylistPickerPopover: React.FC<PlaylistPickerProps> = ({
   const t = useT();
   const locale = useAppStore((s) => s.locale);
   const myPlaylists = useSessionStore((s) => s.myPlaylists);
+  const playlistsLoading = useSessionStore((s) => s.playlistsLoading);
   const currentIds = useSessionStore((s) => s.songPlaylists[songId]);
   const refreshMyPlaylists = useSessionStore((s) => s.refreshMyPlaylists);
   const createPlaylist = useSessionStore((s) => s.createPlaylist);
@@ -30,14 +31,22 @@ export const PlaylistPickerPopover: React.FC<PlaylistPickerProps> = ({
 
   const [open, setOpen] = useState(false);
   const [checked, setChecked] = useState<Set<number>>(new Set());
+  const [dirty, setDirty] = useState(false);
   const [newName, setNewName] = useState('');
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    if (open && !dirty) {
+      setChecked(new Set(currentIds ?? []));
+    }
+  }, [open, dirty, currentIds]);
+
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (next) {
+      setDirty(false);
       setChecked(new Set(currentIds ?? []));
       setError('');
       void refreshMyPlaylists();
@@ -45,6 +54,8 @@ export const PlaylistPickerPopover: React.FC<PlaylistPickerProps> = ({
   };
 
   const toggle = (id: number) => {
+    if (playlistsLoading || saving) return;
+    setDirty(true);
     setChecked((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -56,12 +67,13 @@ export const PlaylistPickerPopover: React.FC<PlaylistPickerProps> = ({
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     const title = newName.trim();
-    if (!title || creating) return;
+    if (!title || creating || playlistsLoading) return;
     setCreating(true);
     setError('');
     try {
       const created = await createPlaylist(title);
       setNewName('');
+      setDirty(true);
       setChecked((prev) => new Set(prev).add(created.id));
     } catch (err) {
       setError(handleUpstreamError(err, locale, 'playlists.errActionFailed'));
@@ -71,6 +83,7 @@ export const PlaylistPickerPopover: React.FC<PlaylistPickerProps> = ({
   };
 
   const handleSave = async () => {
+    if (playlistsLoading || saving) return;
     setSaving(true);
     setError('');
     try {
@@ -98,7 +111,9 @@ export const PlaylistPickerPopover: React.FC<PlaylistPickerProps> = ({
           <h4 className={styles.pickerTitle}>{t('playlists.pickerTitle')}</h4>
 
           <div className={styles.pickerList}>
-            {myPlaylists.length === 0 ? (
+            {playlistsLoading && myPlaylists.length === 0 ? (
+              <p className={styles.emptyText}>{t('playlists.loading')}</p>
+            ) : myPlaylists.length === 0 ? (
               <p className={styles.emptyText}>{t('playlists.empty')}</p>
             ) : (
               myPlaylists.map((pl) => (
@@ -106,6 +121,7 @@ export const PlaylistPickerPopover: React.FC<PlaylistPickerProps> = ({
                   <input
                     type="checkbox"
                     checked={checked.has(pl.id)}
+                    disabled={playlistsLoading || saving}
                     onChange={() => toggle(pl.id)}
                   />
                   <span className={styles.checkboxTitle}>{pl.title}</span>
@@ -122,9 +138,14 @@ export const PlaylistPickerPopover: React.FC<PlaylistPickerProps> = ({
               className={styles.textInput}
               placeholder={t('playlists.createPlaceholder')}
               value={newName}
+              disabled={creating || playlistsLoading || saving}
               onChange={(e) => setNewName(e.target.value)}
             />
-            <button type="submit" className="btn-secondary" disabled={creating || !newName.trim()}>
+            <button
+              type="submit"
+              className="btn-secondary"
+              disabled={creating || playlistsLoading || saving || !newName.trim()}
+            >
               {creating ? t('playlists.creating') : t('playlists.createButton')}
             </button>
           </form>
@@ -135,7 +156,7 @@ export const PlaylistPickerPopover: React.FC<PlaylistPickerProps> = ({
             <button
               type="button"
               className="btn-primary"
-              disabled={saving}
+              disabled={saving || playlistsLoading}
               onClick={() => void handleSave()}
             >
               {saving ? t('playlists.saving') : t('playlists.save')}
@@ -156,6 +177,7 @@ export const MyPlaylistsDialog: React.FC = () => {
   const setSyncPlaylistId = useAppStore((s) => s.setSyncPlaylistId);
 
   const myPlaylists = useSessionStore((s) => s.myPlaylists);
+  const playlistsLoading = useSessionStore((s) => s.playlistsLoading);
   const refreshMyPlaylists = useSessionStore((s) => s.refreshMyPlaylists);
   const loadPlaylistDetail = useSessionStore((s) => s.loadPlaylistDetail);
   const createPlaylist = useSessionStore((s) => s.createPlaylist);
@@ -164,13 +186,29 @@ export const MyPlaylistsDialog: React.FC = () => {
   const [newName, setNewName] = useState('');
   const [creating, setCreating] = useState(false);
   const [confirmDelId, setConfirmDelId] = useState<number | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [viewingId, setViewingId] = useState<number | null>(null);
   const [error, setError] = useState('');
+  const confirmTimerRef = useRef<number | null>(null);
+
+  const clearConfirmTimer = () => {
+    if (confirmTimerRef.current !== null) {
+      window.clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = null;
+    }
+  };
 
   useEffect(() => {
     if (open) {
       setError('');
+      setConfirmDelId(null);
+      clearConfirmTimer();
       void refreshMyPlaylists();
+    } else {
+      clearConfirmTimer();
+      setConfirmDelId(null);
     }
+    return () => clearConfirmTimer();
   }, [open, refreshMyPlaylists]);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -190,25 +228,43 @@ export const MyPlaylistsDialog: React.FC = () => {
   };
 
   const handleView = async (id: number, title: string) => {
-    const det = await loadPlaylistDetail(id, true);
-    if (det) {
-      setOpen(false);
-      openChartOverlay(title, det.songIds);
+    if (viewingId !== null || deletingId !== null) return;
+    setViewingId(id);
+    setError('');
+    try {
+      const det = await loadPlaylistDetail(id, true);
+      if (det) {
+        setOpen(false);
+        openChartOverlay(title, det.songIds);
+      } else {
+        setError(t('playlists.errActionFailed'));
+      }
+    } finally {
+      setViewingId(null);
     }
   };
 
   const handleDelete = async (id: number) => {
+    if (deletingId !== null) return;
     if (confirmDelId !== id) {
+      clearConfirmTimer();
       setConfirmDelId(id);
-      window.setTimeout(() => setConfirmDelId((c) => (c === id ? null : c)), 3200);
+      confirmTimerRef.current = window.setTimeout(() => {
+        confirmTimerRef.current = null;
+        setConfirmDelId((c) => (c === id ? null : c));
+      }, 3200);
       return;
     }
+    clearConfirmTimer();
     setConfirmDelId(null);
+    setDeletingId(id);
     setError('');
     try {
       await deletePlaylist(id);
     } catch (err) {
       setError(handleUpstreamError(err, locale, 'playlists.errActionFailed'));
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -218,13 +274,14 @@ export const MyPlaylistsDialog: React.FC = () => {
         <Dialog.Overlay className={styles.overlay} />
         <Dialog.Content
           className={styles.dialog}
+          aria-describedby={undefined}
           onOpenAutoFocus={(e) => e.preventDefault()}
           onCloseAutoFocus={(e) => e.preventDefault()}
         >
           <div className={styles.dialogHeader}>
             <Dialog.Title className={styles.dialogTitle}>{t('playlists.title')}</Dialog.Title>
             <Dialog.Close asChild>
-              <button type="button" className={styles.closeBtn} aria-label={t('overlay.close')}>
+              <button type="button" className={styles.closeBtn} aria-label={t('dialog.close')}>
                 <IconClose size={15} />
               </button>
             </Dialog.Close>
@@ -247,11 +304,15 @@ export const MyPlaylistsDialog: React.FC = () => {
           {error && <p className={styles.errorText}>{error}</p>}
 
           <div className={styles.playlistRows}>
-            {myPlaylists.length === 0 ? (
+            {playlistsLoading && myPlaylists.length === 0 ? (
+              <p className={styles.emptyText}>{t('playlists.loading')}</p>
+            ) : myPlaylists.length === 0 ? (
               <p className={styles.emptyText}>{t('playlists.empty')}</p>
             ) : (
               myPlaylists.map((pl) => {
                 const cov = sanitizeCoverURL(pl.cover);
+                const isViewing = viewingId === pl.id;
+                const isDeleting = deletingId === pl.id;
                 return (
                   <div key={pl.id} className={styles.playlistRow}>
                     {cov ? (
@@ -269,13 +330,15 @@ export const MyPlaylistsDialog: React.FC = () => {
                       <button
                         type="button"
                         className="btn-secondary"
+                        disabled={viewingId !== null || deletingId !== null}
                         onClick={() => void handleView(pl.id, pl.title)}
                       >
-                        {t('playlists.view')}
+                        {isViewing ? t('playlists.loading') : t('playlists.view')}
                       </button>
                       <button
                         type="button"
                         className="btn-secondary"
+                        disabled={deletingId !== null}
                         onClick={() => {
                           setOpen(false);
                           setSyncPlaylistId(pl.id);
@@ -286,9 +349,14 @@ export const MyPlaylistsDialog: React.FC = () => {
                       <button
                         type="button"
                         className="btn-danger"
+                        disabled={deletingId !== null}
                         onClick={() => void handleDelete(pl.id)}
                       >
-                        {confirmDelId === pl.id ? t('playlists.confirmDelete') : t('playlists.delete')}
+                        {isDeleting
+                          ? t('install.actionDeleting')
+                          : confirmDelId === pl.id
+                            ? t('playlists.confirmDelete')
+                            : t('playlists.delete')}
                       </button>
                     </div>
                   </div>
@@ -317,28 +385,77 @@ export const PlaylistSyncDialog: React.FC = () => {
   const [title, setTitle] = useState('');
   const [songIds, setSongIds] = useState<number[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [running, setRunning] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [syncQueue, setSyncQueue] = useState<ChartItem[]>([]);
   const [doneCount, setDoneCount] = useState(0);
   const [installedCount, setInstalledCount] = useState(0);
   const [failedCount, setFailedCount] = useState(0);
   const [finished, setFinished] = useState(false);
+
   const stopRef = useRef(false);
+  const runningRef = useRef(false);
+  const mountedRef = useRef(true);
+  const songIdsRef = useRef<number[]>([]);
+  const activeUnsubRef = useRef<(() => void) | null>(null);
+  const activeTimerRef = useRef<number | null>(null);
+
+  songIdsRef.current = songIds;
 
   useEffect(() => {
-    if (playlistId === null) return;
-    setLoading(true);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopRef.current = true;
+      activeUnsubRef.current?.();
+      activeUnsubRef.current = null;
+      if (activeTimerRef.current !== null) {
+        window.clearTimeout(activeTimerRef.current);
+        activeTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setTitle('');
+    setSongIds([]);
+    setLoadError('');
     setFinished(false);
     setRunning(false);
+    setStopping(false);
+    setSyncQueue([]);
+    setDoneCount(0);
+    setInstalledCount(0);
+    setFailedCount(0);
     stopRef.current = false;
+    runningRef.current = false;
+
+    if (playlistId === null) {
+      setLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoading(true);
     void (async () => {
-      await refreshIndex();
+      await refreshIndex({ silent: true });
       const det = await loadPlaylistDetail(playlistId, true);
+      if (cancelled) return;
       if (det) {
         setTitle(det.title);
-        setSongIds(det.songIds);
+        setSongIds(det.songIds ?? []);
+      } else {
+        setLoadError(t('playlists.errActionFailed'));
       }
       setLoading(false);
     })();
+
+    return () => {
+      cancelled = true;
+      stopRef.current = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playlistId, loadPlaylistDetail, refreshIndex]);
 
   const toInstall = songIds
@@ -357,11 +474,65 @@ export const PlaylistSyncDialog: React.FC = () => {
   const missingFromCatalog = songIds.filter((id) => !byId[id]).length;
   const dlcCount = toInstall.filter((ch) => Boolean(ch.dlc)).length;
 
+  const waitForJobTerminal = (jobId: string): Promise<'complete' | 'error'> => {
+    return new Promise<'complete' | 'error'>((resolve) => {
+      const check = () => {
+        const cur = useInstallStore.getState().jobsById[jobId];
+        if (!cur || cur.state === 'complete' || cur.state === 'error') {
+          return cur?.state === 'complete' ? 'complete' : 'error';
+        }
+        return null;
+      };
+      const immediate = check();
+      if (immediate) {
+        resolve(immediate);
+        return;
+      }
+      let settled = false;
+      const unsub = useInstallStore.subscribe(() => {
+        if (settled) return;
+        const outcome = check();
+        if (outcome) {
+          settled = true;
+          unsub();
+          activeUnsubRef.current = null;
+          resolve(outcome);
+        }
+      });
+      activeUnsubRef.current = () => {
+        if (!settled) {
+          settled = true;
+          unsub();
+          resolve('error');
+        }
+      };
+    });
+  };
+
+  const computeFreshToInstall = (): ChartItem[] => {
+    const latestById = useCatalogStore.getState().byId;
+    const latestPresence = useInstallStore.getState().presenceMap;
+    return songIdsRef.current
+      .map((id) => latestById[id])
+      .filter((ch): ch is ChartItem => {
+        if (!ch) return false;
+        const st = latestPresence[ch.fileReference.toLowerCase()];
+        return st !== 'installed' && st !== 'different';
+      });
+  };
+
   const startSync = async () => {
+    if (runningRef.current) return;
     if (!requireDirectoryConfirmation(() => void startSync())) {
       return;
     }
+    const frozenQueue = computeFreshToInstall();
+    if (frozenQueue.length === 0) return;
+
+    runningRef.current = true;
+    setSyncQueue(frozenQueue);
     setRunning(true);
+    setStopping(false);
     setFinished(false);
     setDoneCount(0);
     setInstalledCount(0);
@@ -370,37 +541,44 @@ export const PlaylistSyncDialog: React.FC = () => {
 
     let ok = 0;
     let fail = 0;
-    for (let i = 0; i < toInstall.length; i++) {
-      if (stopRef.current) break;
-      const chart = toInstall[i];
-      const job = await requestInstall(chart);
-      if (!job) {
-        fail++;
-      } else {
-        // Wait for job completion cleanly via store state without force-killing on Stop!
-        await new Promise<void>((resolve) => {
-          const iv = window.setInterval(() => {
-            const cur = useInstallStore.getState().jobsById[job.id];
-            if (!cur || cur.state === 'complete' || cur.state === 'error') {
-              window.clearInterval(iv);
-              if (cur?.state === 'complete') ok++;
-              else fail++;
+    try {
+      for (let i = 0; i < frozenQueue.length; i++) {
+        if (stopRef.current || !mountedRef.current) break;
+        const chart = frozenQueue[i];
+        const job = await requestInstall(chart);
+        if (!job) {
+          fail++;
+        } else {
+          // Wait for job completion reactively via Zustand store subscription (never force-kill on Stop!).
+          const outcome = await waitForJobTerminal(job.id);
+          if (outcome === 'complete') ok++;
+          else fail++;
+        }
+        if (!mountedRef.current) break;
+        setDoneCount(i + 1);
+        setInstalledCount(ok);
+        setFailedCount(fail);
+        if (i + 1 < frozenQueue.length && !stopRef.current && mountedRef.current) {
+          await new Promise<void>((resolve) => {
+            activeTimerRef.current = window.setTimeout(() => {
+              activeTimerRef.current = null;
               resolve();
-            }
-          }, 300);
-        });
+            }, 1200);
+          });
+        }
       }
-      setDoneCount(i + 1);
-      setInstalledCount(ok);
-      setFailedCount(fail);
-      if (i + 1 < toInstall.length && !stopRef.current) {
-        await new Promise((r) => window.setTimeout(r, 1200));
+    } finally {
+      runningRef.current = false;
+      if (mountedRef.current) {
+        setRunning(false);
+        setStopping(false);
+        setFinished(true);
       }
+      void refreshIndex({ silent: true });
     }
-    setRunning(false);
-    setFinished(true);
-    void refreshIndex();
   };
+
+  const totalCount = syncQueue.length;
 
   return (
     <Dialog.Root
@@ -413,6 +591,8 @@ export const PlaylistSyncDialog: React.FC = () => {
         <Dialog.Overlay className={styles.overlay} />
         <Dialog.Content
           className={styles.syncDialog}
+          aria-describedby={undefined}
+          data-testid="playlist-sync-dialog"
           onOpenAutoFocus={(e) => e.preventDefault()}
           onCloseAutoFocus={(e) => e.preventDefault()}
         >
@@ -422,7 +602,7 @@ export const PlaylistSyncDialog: React.FC = () => {
             </Dialog.Title>
             {!running && (
               <Dialog.Close asChild>
-                <button type="button" className={styles.closeBtn} aria-label={t('overlay.close')}>
+                <button type="button" className={styles.closeBtn} aria-label={t('dialog.close')}>
                   <IconClose size={15} />
                 </button>
               </Dialog.Close>
@@ -431,6 +611,8 @@ export const PlaylistSyncDialog: React.FC = () => {
 
           {loading ? (
             <p className={styles.emptyText}>{t('toolbar.checkingInstall')}</p>
+          ) : loadError ? (
+            <p className={styles.errorText}>{loadError}</p>
           ) : (
             <div className={styles.syncBody}>
               <p className={styles.syncSummary}>
@@ -444,12 +626,14 @@ export const PlaylistSyncDialog: React.FC = () => {
                 <p className={styles.dlcNote}>{t('playlists.syncDLCNote', { count: dlcCount })}</p>
               )}
               {running && (
-                <p className={styles.progressText}>
-                  {t('playlists.syncProgress', { done: doneCount, total: toInstall.length })}
+                <p className={styles.progressText} data-testid="playlist-sync-progress">
+                  {stopping
+                    ? t('playlists.stopping')
+                    : t('playlists.syncProgress', { done: doneCount, total: totalCount })}
                 </p>
               )}
               {finished && (
-                <p className={styles.doneText}>
+                <p className={styles.doneText} data-testid="playlist-sync-done">
                   {t('playlists.syncDone', { installed: installedCount, failed: failedCount })}
                 </p>
               )}
@@ -458,17 +642,20 @@ export const PlaylistSyncDialog: React.FC = () => {
                   <button
                     type="button"
                     className="btn-danger"
+                    disabled={stopping}
                     onClick={() => {
                       stopRef.current = true;
+                      setStopping(true);
                     }}
                   >
-                    {t('playlists.syncStop')}
+                    {stopping ? t('playlists.stopping') : t('playlists.syncStop')}
                   </button>
                 ) : (
                   <button
                     type="button"
                     className="btn-primary"
                     disabled={toInstall.length === 0}
+                    data-testid="playlist-sync-start-btn"
                     onClick={() => void startSync()}
                   >
                     {t('playlists.syncStart')}

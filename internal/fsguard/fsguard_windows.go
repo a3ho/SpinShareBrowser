@@ -3,6 +3,7 @@
 package fsguard
 
 import (
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unsafe"
 
 	"github.com/a3ho/SpinShareBrowser/internal/winutil"
@@ -18,15 +20,26 @@ import (
 )
 
 const (
+	fileAttributeReadOnly     = 0x00000001
+	fileAttributeNormal       = 0x00000080
 	fileAttributeReparsePoint = 0x00000400
 	fileAttributeDirectory    = 0x00000010
 	fileFlagOpenReparsePoint  = 0x00200000
 	fileFlagBackupSemantics   = 0x02000000
-	fileListDirectory         = 0x00000001
 	moveFileReplaceExisting   = 0x00000001
 	moveFileWriteThrough      = 0x00000008
+	fileBasicInfoClass        = 0  // FILE_INFO_BY_HANDLE_CLASS.FileBasicInfo
 	fileIDInfoClass           = 18 // FILE_INFO_BY_HANDLE_CLASS.FileIdInfo
 )
+
+type winFileBasicInfo struct {
+	CreationTime   int64
+	LastAccessTime int64
+	LastWriteTime  int64
+	ChangeTime     int64
+	FileAttributes uint32
+	_              uint32
+}
 
 type winFileIDInfo struct {
 	VolumeSerialNumber uint64
@@ -37,7 +50,95 @@ var (
 	modKernel32                      = windows.NewLazySystemDLL("kernel32.dll")
 	procMoveFileW                    = modKernel32.NewProc("MoveFileExW")
 	procGetFileInformationByHandleEx = modKernel32.NewProc("GetFileInformationByHandleEx")
+	procSetFileInfoByHandle          = modKernel32.NewProc("SetFileInformationByHandle")
+
+	// Bounded retry schedule for transient Windows sharing/access locks (AV/indexer):
+	// max 6 retries, 290ms total wait (<= 300ms).
+	transientWinFSBackoffs = []time.Duration{
+		10 * time.Millisecond,
+		20 * time.Millisecond,
+		35 * time.Millisecond,
+		55 * time.Millisecond,
+		75 * time.Millisecond,
+		95 * time.Millisecond,
+	}
 )
+
+type transientBudget struct {
+	idx int
+}
+
+func isTransientWinFSErr(err error) bool {
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
+		errors.Is(err, windows.ERROR_ACCESS_DENIED)
+}
+
+func (b *transientBudget) do(fn func() error) error {
+	for {
+		err := fn()
+		if err == nil || !isTransientWinFSErr(err) || b.idx >= len(transientWinFSBackoffs) {
+			return err
+		}
+		time.Sleep(transientWinFSBackoffs[b.idx])
+		b.idx++
+	}
+}
+
+func retryTransientWinFS(fn func() error) error {
+	var b transientBudget
+	return b.do(fn)
+}
+
+func getLongPathExact(p string) (string, bool) {
+	src, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return "", false
+	}
+	buf := make([]uint16, 260)
+	n, err := windows.GetLongPathName(src, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 {
+		return "", false
+	}
+	if int(n) >= len(buf) {
+		buf = make([]uint16, n+1)
+		n, err = windows.GetLongPathName(src, &buf[0], uint32(len(buf)))
+		if err != nil || n == 0 || int(n) >= len(buf) {
+			return "", false
+		}
+	}
+	return windows.UTF16ToString(buf[:n]), true
+}
+
+func normalizeOverlapPath(p string) string {
+	clean := filepath.Clean(p)
+	if clean == "" {
+		return ""
+	}
+	if long, ok := getLongPathExact(clean); ok {
+		return strings.ToLower(filepath.Clean(long))
+	}
+	// Resolve the longest existing ancestor prefix (handles 8.3 short aliases in parent dirs
+	// even when the leaf directory has not been created yet).
+	var tail []string
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if long, ok := getLongPathExact(cur); ok {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, long)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return strings.ToLower(filepath.Clean(filepath.Join(parts...)))
+		}
+	}
+	return strings.ToLower(clean)
+}
 
 // volumeSerial64 returns the full 64-bit NTFS/ReFS VolumeSerialNumber via FileIdInfo
 // (matching Python 3.12's os.stat().st_dev so v2.4.0 .spinshare-owner.json markers and
@@ -137,6 +238,57 @@ func ValidateDirectory(raw string) error {
 	return nil
 }
 
+// ValidateFilePath validates a Windows regular file path (allowing files directly under
+// a drive root such as D:\backup.zip) while rejecting UNC/device/relative paths, traversal,
+// reserved names, disallowed drive types (network/CDROM/unknown), and any reparse-point ancestor.
+func ValidateFilePath(raw string) (string, error) {
+	if raw == "" || len(raw) > MaxPathLength || strings.ContainsRune(raw, 0) {
+		return "", fmt.Errorf("%w: invalid length or NUL byte", ErrUnsafePath)
+	}
+	if strings.HasPrefix(raw, `\`) || strings.HasPrefix(raw, `/`) {
+		return "", fmt.Errorf("%w: UNC, device, or rooted-relative path rejected", ErrUnsafePath)
+	}
+	if len(raw) < 4 || !isASCIIAlpha(raw[0]) || raw[1] != ':' || (raw[2] != '\\' && raw[2] != '/') {
+		return "", fmt.Errorf("%w: must start with drive letter anchor (e.g. C:\\)", ErrUnsafePath)
+	}
+	anchor := strings.ToUpper(raw[:1]) + `:\`
+	rest := raw[3:]
+	if strings.HasSuffix(rest, `\`) || strings.HasSuffix(rest, `/`) {
+		return "", fmt.Errorf("%w: file path must not end with separator", ErrUnsafePath)
+	}
+	rawParts := splitPathSeparators(rest)
+	if len(rawParts) == 0 {
+		return "", fmt.Errorf("%w: missing file name", ErrUnsafePath)
+	}
+	for _, seg := range rawParts {
+		if err := ValidateSegment(seg); err != nil {
+			return "", err
+		}
+	}
+	dt := winutil.DriveType(anchor)
+	if dt == winutil.DriveUnknown || dt == winutil.DriveNoRootDir || dt == winutil.DriveRemote || dt == winutil.DriveCDROM {
+		return "", fmt.Errorf("%w: drive %s type %d", ErrDisallowedDrive, anchor, dt)
+	}
+	clean := anchor + strings.Join(rawParts, `\`)
+
+	// Verify every ancestor directory (from drive root down to parent directory) is a non-reparse directory.
+	parentDir := filepath.Dir(clean)
+	ancestors := ancestorChain(parentDir)
+	for _, anc := range ancestors {
+		info, _, err := statNoFollow(anc)
+		if err != nil {
+			return "", err
+		}
+		if (info.FileAttributes & fileAttributeReparsePoint) != 0 {
+			return "", fmt.Errorf("%w: %s", ErrReparsePoint, anc)
+		}
+		if (info.FileAttributes & fileAttributeDirectory) == 0 {
+			return "", fmt.Errorf("%w: %s is not a directory", ErrUnsafePath, anc)
+		}
+	}
+	return clean, nil
+}
+
 func ancestorChain(clean string) []string {
 	// clean is "X:\a\b\c"
 	anchor := clean[:3]
@@ -221,7 +373,7 @@ func PinDirectory(dir string) (*DirGuard, error) {
 		}
 		h, err := windows.CreateFile(
 			p,
-			fileListDirectory,
+			windows.FILE_READ_ATTRIBUTES,
 			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, // omit FILE_SHARE_DELETE to pin path
 			nil,
 			windows.OPEN_EXISTING,
@@ -335,6 +487,57 @@ func ReadSafeRegularFile(path string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
+// StreamSafeRegularFileMD5 opens a verified single-link non-reparse regular file, streams it
+// with a bounded buffer up to maxBytes, confirms metadata invariance, and returns lowercase MD5 + FileStat.
+func StreamSafeRegularFileMD5(path string, maxBytes int64) (string, FileStat, error) {
+	f, before, err := OpenSafeRegularFile(path)
+	if err != nil {
+		return "", FileStat{}, err
+	}
+	defer f.Close()
+
+	size := (int64(before.FileSizeHigh) << 32) | int64(before.FileSizeLow)
+	if size > maxBytes {
+		return "", FileStat{}, fmt.Errorf("%w: file exceeds %d bytes", ErrUnsafePath, maxBytes)
+	}
+	h := md5.New()
+	buf := make([]byte, 64*1024)
+	n, err := io.CopyBuffer(h, io.LimitReader(f, maxBytes+1), buf)
+	if err != nil {
+		return "", FileStat{}, err
+	}
+	if n > maxBytes {
+		return "", FileStat{}, fmt.Errorf("%w: file exceeds %d bytes", ErrUnsafePath, maxBytes)
+	}
+	if n != size {
+		return "", FileStat{}, ErrFileChanged
+	}
+	var after windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &after); err != nil {
+		return "", FileStat{}, err
+	}
+	if after.VolumeSerialNumber != before.VolumeSerialNumber ||
+		after.FileIndexHigh != before.FileIndexHigh ||
+		after.FileIndexLow != before.FileIndexLow ||
+		after.FileSizeHigh != before.FileSizeHigh ||
+		after.FileSizeLow != before.FileSizeLow ||
+		after.LastWriteTime != before.LastWriteTime ||
+		after.NumberOfLinks != 1 {
+		return "", FileStat{}, ErrFileChanged
+	}
+	dev64 := volumeSerial64(windows.Handle(f.Fd()), before.VolumeSerialNumber)
+	st := FileStat{
+		IsDir:     false,
+		IsReparse: false,
+		Nlink:     before.NumberOfLinks,
+		Dev:       dev64,
+		Ino:       (uint64(before.FileIndexHigh) << 32) | uint64(before.FileIndexLow),
+		Size:      size,
+		MtimeNS:   before.LastWriteTime.Nanoseconds(),
+	}
+	return hex.EncodeToString(h.Sum(nil)), st, nil
+}
+
 // ComputeFileIdentity computes the 5-tuple [dev, ino, size, mtime_ns, sha256] of path,
 // verifying metadata invariance before and after reading the entire file.
 func ComputeFileIdentity(path string) (FileIdentity, error) {
@@ -380,7 +583,7 @@ func ComputeFileIdentity(path string) (FileIdentity, error) {
 }
 
 // MoveReplaceWriteThrough atomically replaces dst with src using Windows MoveFileExW
-// with MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH.
+// with MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH, retrying transient sharing/access locks.
 func MoveReplaceWriteThrough(src, dst string) error {
 	srcPtr, err := windows.UTF16PtrFromString(src)
 	if err != nil {
@@ -390,18 +593,13 @@ func MoveReplaceWriteThrough(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	r, _, callErr := procMoveFileW.Call(
-		uintptr(unsafe.Pointer(srcPtr)),
-		uintptr(unsafe.Pointer(dstPtr)),
-		uintptr(moveFileReplaceExisting|moveFileWriteThrough),
-	)
-	if r == 0 {
-		return callErr
-	}
-	return nil
+	return retryTransientWinFS(func() error {
+		return moveFileExOnce(srcPtr, dstPtr, moveFileReplaceExisting|moveFileWriteThrough)
+	})
 }
 
-// MoveNoOverwrite moves src to dst only if dst does not exist (refuses to clobber).
+// MoveNoOverwrite moves src to dst only if dst does not exist (refuses to clobber),
+// retrying transient Windows sharing/access locks.
 func MoveNoOverwrite(src, dst string) error {
 	srcPtr, err := windows.UTF16PtrFromString(src)
 	if err != nil {
@@ -411,10 +609,16 @@ func MoveNoOverwrite(src, dst string) error {
 	if err != nil {
 		return err
 	}
+	return retryTransientWinFS(func() error {
+		return moveFileExOnce(srcPtr, dstPtr, moveFileWriteThrough)
+	})
+}
+
+func moveFileExOnce(srcPtr, dstPtr *uint16, flags uint32) error {
 	r, _, callErr := procMoveFileW.Call(
 		uintptr(unsafe.Pointer(srcPtr)),
 		uintptr(unsafe.Pointer(dstPtr)),
-		uintptr(moveFileWriteThrough),
+		uintptr(flags),
 	)
 	if r == 0 {
 		return callErr
@@ -426,33 +630,48 @@ func MoveNoOverwrite(src, dst string) error {
 // single-link verification, and write-through atomic replace. If tempDir is non-empty,
 // temporary files are staged in tempDir (which must live on the same volume).
 func AtomicWriteFile(path string, data []byte, tempDir string) error {
+	var budget transientBudget
 	parent := filepath.Dir(path)
-	guard, err := PinDirectory(parent)
-	if err != nil {
+	var guard *DirGuard
+	if err := budget.do(func() error {
+		var err error
+		guard, err = PinDirectory(parent)
+		return err
+	}); err != nil {
 		return err
 	}
 	defer guard.Close()
 
 	// Ensure existing target (if present) is a safe regular single-link file.
-	if info, _, err := statNoFollow(path); err == nil {
-		if (info.FileAttributes & fileAttributeReparsePoint) != 0 {
+	var existingInfo windows.ByHandleFileInformation
+	var existingErr error
+	_ = budget.do(func() error {
+		existingInfo, _, existingErr = statNoFollow(path)
+		return existingErr
+	})
+	if existingErr == nil {
+		if (existingInfo.FileAttributes & fileAttributeReparsePoint) != 0 {
 			return fmt.Errorf("%w: %s", ErrReparsePoint, path)
 		}
-		if (info.FileAttributes & fileAttributeDirectory) != 0 {
+		if (existingInfo.FileAttributes & fileAttributeDirectory) != 0 {
 			return fmt.Errorf("%w: target is directory: %s", ErrUnsafePath, path)
 		}
-		if info.NumberOfLinks != 1 {
+		if existingInfo.NumberOfLinks != 1 {
 			return fmt.Errorf("%w: %s", ErrHardLink, path)
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+	} else if !errors.Is(existingErr, os.ErrNotExist) {
+		return existingErr
 	}
 
 	stageDir := parent
 	if tempDir != "" {
 		stageDir = tempDir
-		tGuard, err := PinDirectory(stageDir)
-		if err != nil {
+		var tGuard *DirGuard
+		if err := budget.do(func() error {
+			var err error
+			tGuard, err = PinDirectory(stageDir)
+			return err
+		}); err != nil {
 			return err
 		}
 		defer tGuard.Close()
@@ -465,8 +684,12 @@ func AtomicWriteFile(path string, data []byte, tempDir string) error {
 	base := filepath.Base(path)
 	tmpPath := filepath.Join(stageDir, fmt.Sprintf(".spinshare-%s-%s.tmp", base, randSuffix))
 
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
+	var f *os.File
+	if err := budget.do(func() error {
+		var err error
+		f, err = os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		return err
+	}); err != nil {
 		return err
 	}
 	cleanedUp := false
@@ -497,16 +720,87 @@ func AtomicWriteFile(path string, data []byte, tempDir string) error {
 	if (info.FileAttributes&fileAttributeReparsePoint) != 0 || info.NumberOfLinks != 1 {
 		return fmt.Errorf("%w: staged temp file compromised", ErrUnsafePath)
 	}
-	if err := MoveReplaceWriteThrough(tmpPath, path); err != nil {
+	srcPtr, err := windows.UTF16PtrFromString(tmpPath)
+	if err != nil {
+		return err
+	}
+	dstPtr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	if err := budget.do(func() error {
+		return moveFileExOnce(srcPtr, dstPtr, moveFileReplaceExisting|moveFileWriteThrough)
+	}); err != nil {
 		return err
 	}
 	cleanedUp = true
 	return nil
 }
 
-// DeleteVerifiedFile opens path with DELETE|GENERIC_READ (no reparse follow, single-link),
-// reads the entire stream with io.ReadFull-equivalent verification against expectedSHA256
-// and expectedDirID/Ino, and deletes the opened handle atomically via SetDeleteDisposition.
+func clearReadOnlyOnHandle(h windows.Handle, currentAttrs uint32) error {
+	if (currentAttrs & fileAttributeReadOnly) == 0 {
+		return nil
+	}
+	newAttrs := currentAttrs &^ fileAttributeReadOnly
+	if newAttrs == 0 {
+		newAttrs = fileAttributeNormal
+	}
+	bi := winFileBasicInfo{FileAttributes: newAttrs}
+	r, _, callErr := procSetFileInfoByHandle.Call(
+		uintptr(h),
+		uintptr(fileBasicInfoClass),
+		uintptr(unsafe.Pointer(&bi)),
+		unsafe.Sizeof(bi),
+	)
+	if r == 0 {
+		return callErr
+	}
+	return nil
+}
+
+// ClearReadOnlyNoFollow clears FILE_ATTRIBUTE_READONLY on a verified non-reparse,
+// single-link regular file without following reparse points.
+func ClearReadOnlyNoFollow(path string) error {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(
+		p,
+		windows.FILE_READ_ATTRIBUTES|windows.FILE_WRITE_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		fileFlagOpenReparsePoint,
+		0,
+	)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+			return os.ErrNotExist
+		}
+		return err
+	}
+	defer windows.CloseHandle(h)
+
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return err
+	}
+	if (info.FileAttributes & fileAttributeReparsePoint) != 0 {
+		return fmt.Errorf("%w: %s", ErrReparsePoint, path)
+	}
+	if (info.FileAttributes & fileAttributeDirectory) != 0 {
+		return fmt.Errorf("%w: expected file, got directory: %s", ErrUnsafePath, path)
+	}
+	if info.NumberOfLinks != 1 {
+		return fmt.Errorf("%w: %s", ErrHardLink, path)
+	}
+	return clearReadOnlyOnHandle(h, info.FileAttributes)
+}
+
+// DeleteVerifiedFile opens path with DELETE|GENERIC_READ|FILE_READ_ATTRIBUTES|FILE_WRITE_ATTRIBUTES
+// (no reparse follow, single-link), verifies the exact 5-tuple identity, clears FILE_ATTRIBUTE_READONLY
+// if set, and deletes the opened handle atomically via SetDeleteDisposition.
 func DeleteVerifiedFile(path string, expectedSize int64, expectedSHA256 string, expectedDev, expectedIno uint64) error {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -514,7 +808,7 @@ func DeleteVerifiedFile(path string, expectedSize int64, expectedSHA256 string, 
 	}
 	h, err := windows.CreateFile(
 		p,
-		windows.DELETE|windows.GENERIC_READ|windows.FILE_READ_ATTRIBUTES,
+		windows.DELETE|windows.GENERIC_READ|windows.FILE_READ_ATTRIBUTES|windows.FILE_WRITE_ATTRIBUTES,
 		windows.FILE_SHARE_READ,
 		nil,
 		windows.OPEN_EXISTING,
@@ -579,6 +873,9 @@ func DeleteVerifiedFile(path string, expectedSize int64, expectedSHA256 string, 
 	if hex.EncodeToString(hasher.Sum(nil)) != expectedSHA256 {
 		return ErrFileChanged
 	}
+	if err := clearReadOnlyOnHandle(h, info.FileAttributes); err != nil {
+		return err
+	}
 	return winutil.SetDeleteDisposition(h)
 }
 
@@ -624,18 +921,29 @@ func DeleteVerifiedEmptyDir(path string, expectedDev, expectedIno uint64) error 
 	return winutil.SetDeleteDisposition(h)
 }
 
+// StatNoFollow inspects path without following reparse points and returns FileStat.
+func StatNoFollow(path string) (FileStat, error) {
+	info, dev64, err := statNoFollow(path)
+	if err != nil {
+		return FileStat{}, err
+	}
+	return FileStat{
+		IsDir:     (info.FileAttributes & fileAttributeDirectory) != 0,
+		IsReparse: (info.FileAttributes & fileAttributeReparsePoint) != 0,
+		Nlink:     info.NumberOfLinks,
+		Dev:       dev64,
+		Ino:       (uint64(info.FileIndexHigh) << 32) | uint64(info.FileIndexLow),
+		Size:      (int64(info.FileSizeHigh) << 32) | int64(info.FileSizeLow),
+		MtimeNS:   info.LastWriteTime.Nanoseconds(),
+	}, nil
+}
+
 // CheckEntryNoFollow inspects path without following reparse points and returns
 // (isDir, isReparse, nlink, dev, ino, size, err).
 func InspectNoFollow(path string) (isDir, isReparse bool, nlink uint32, dev, ino uint64, size int64, err error) {
-	info, dev64, err := statNoFollow(path)
+	st, err := StatNoFollow(path)
 	if err != nil {
 		return false, false, 0, 0, 0, 0, err
 	}
-	isDir = (info.FileAttributes & fileAttributeDirectory) != 0
-	isReparse = (info.FileAttributes & fileAttributeReparsePoint) != 0
-	nlink = info.NumberOfLinks
-	dev = dev64
-	ino = (uint64(info.FileIndexHigh) << 32) | uint64(info.FileIndexLow)
-	size = (int64(info.FileSizeHigh) << 32) | int64(info.FileSizeLow)
-	return
+	return st.IsDir, st.IsReparse, st.Nlink, st.Dev, st.Ino, st.Size, nil
 }

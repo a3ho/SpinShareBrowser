@@ -47,6 +47,24 @@ var (
 	ErrLoginInProgress    = errors.New("login_in_progress")
 )
 
+// HTTPStatusError reports an explicit non-2xx HTTP status from SpinShare web endpoints
+// (e.g., 403 Forbidden, 429 Too Many Requests, 5xx) instead of silently treating it as success.
+type HTTPStatusError struct {
+	StatusCode int
+	Code       string
+	Message    string
+}
+
+func (e *HTTPStatusError) Error() string {
+	if e.Code != "" && e.Message != "" {
+		return e.Code + ": " + e.Message
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	return e.Code
+}
+
 // Identity stores the authenticated SpinShare user metadata.
 type Identity struct {
 	UserID      int64  `json:"userId"`
@@ -131,34 +149,49 @@ func ValidateData(d Data) (Data, error) {
 	return d, nil
 }
 
-// hasLiveSession verifies whether the validated cookies can still represent a live sign-in.
-// If Symfony's persistent REMEMBERME cookie is present and expired (with no other live
-// persistent auth cookie), or if all stored cookies are already expired, the saved session
-// is stale and must not be reported as connected.
+func normalizeCookieDomain(domain string) string {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	d = strings.TrimPrefix(d, ".")
+	if d == "" {
+		return "spinsha.re"
+	}
+	return d
+}
+
+func isAuthCookie(name string) bool {
+	return strings.EqualFold(name, "REMEMBERME") || strings.EqualFold(name, "PHPSESSID")
+}
+
+// hasLiveSession verifies whether the validated auth cookies (REMEMBERME / PHPSESSID)
+// can still represent a live sign-in. Non-auth cookies (such as Cloudflare/UI cookies)
+// are ignored so they never falsely keep an expired session reported as connected.
 func hasLiveSession(d Data, nowUnix int64) bool {
-	hasLiveAny := false
-	hasLivePersistent := false
+	hasLiveSessionAuth := false
+	hasLiveRememberMe := false
 	hasExpiredRememberMe := false
 	for _, c := range d.Cookies {
-		isRemember := strings.EqualFold(c.Name, "REMEMBERME")
-		if c.Expires == nil {
-			hasLiveAny = true
+		if !isAuthCookie(c.Name) || strings.TrimSpace(c.Value) == "" {
 			continue
 		}
-		if *c.Expires > nowUnix {
-			hasLiveAny = true
-			hasLivePersistent = true
-		} else if isRemember {
-			hasExpiredRememberMe = true
+		if strings.EqualFold(c.Name, "REMEMBERME") {
+			if c.Expires == nil || *c.Expires > nowUnix {
+				hasLiveRememberMe = true
+			} else {
+				hasExpiredRememberMe = true
+			}
+			continue
+		}
+		if c.Expires == nil || *c.Expires > nowUnix {
+			hasLiveSessionAuth = true
 		}
 	}
-	if !hasLiveAny {
+	if hasLiveRememberMe {
+		return true
+	}
+	if hasExpiredRememberMe {
 		return false
 	}
-	if hasExpiredRememberMe && !hasLivePersistent {
-		return false
-	}
-	return true
+	return hasLiveSessionAuth
 }
 
 // WriteQueue serializes all user-initiated upstream web writes with >= 1.2s monotonic spacing
@@ -208,6 +241,8 @@ type Store struct {
 	httpClient *http.Client
 	writeQueue *WriteQueue
 
+	// Lock ordering hierarchy (acyclic): renewMu -> persistMu -> mu.
+	// Callbacks (onChange) are ALWAYS invoked with zero locks held.
 	mu                 sync.RWMutex
 	data               *Data
 	creds              *SavedCredentials
@@ -217,11 +252,14 @@ type Store struct {
 	needsReauth        bool
 	lastReauthUsername string
 	renewEpoch         uint64
+	sessionEpoch       uint64
+	renewCancel        context.CancelFunc
 	onChange           func(Status)
 
 	loginMu     sync.Mutex
 	loginCancel context.CancelFunc
 	renewMu     sync.Mutex
+	persistMu   sync.Mutex
 }
 
 // StoreOptions configures optional test overrides.
@@ -264,8 +302,22 @@ func (s *Store) Origin() string { return s.origin }
 // WriteQueue returns the serial write queue shared across upstream write operations.
 func (s *Store) WriteQueue() *WriteQueue { return s.writeQueue }
 
+func (s *Store) bumpEpochAndCancelRenewLocked() uint64 {
+	s.sessionEpoch++
+	if s.renewCancel != nil {
+		s.renewCancel()
+		s.renewCancel = nil
+	}
+	return s.sessionEpoch
+}
+
 // Load reads and DPAPI-decrypts stateDir/session.dat into memory.
+// When switching to a different session (or clearing an expired session), bumps sessionEpoch
+// and cancels any in-flight auto-renewal.
 func (s *Store) Load() error {
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+
 	path := filepath.Join(s.stateDir, SessionFileName)
 	enc, err := fsguard.ReadSafeRegularFile(path, MaxSessionBytes)
 	if err != nil {
@@ -288,11 +340,18 @@ func (s *Store) Load() error {
 	}
 	if !hasLiveSession(valid, time.Now().Unix()) {
 		s.mu.Lock()
+		if s.data != nil {
+			s.bumpEpochAndCancelRenewLocked()
+		}
 		s.data = nil
 		s.mu.Unlock()
 		return ErrSessionExpired
 	}
 	s.mu.Lock()
+	switched := s.data == nil || s.data.Identity.UserID != valid.Identity.UserID || !cookiesEqual(s.data.Cookies, valid.Cookies)
+	if switched {
+		s.bumpEpochAndCancelRenewLocked()
+	}
 	s.data = &valid
 	s.mu.Unlock()
 	return nil
@@ -312,36 +371,51 @@ func (s *Store) Save(d Data) error {
 	if err != nil {
 		return err
 	}
+	s.persistMu.Lock()
 	if err := fsguard.AtomicWriteFile(filepath.Join(s.stateDir, SessionFileName), enc, s.tempDir); err != nil {
+		s.persistMu.Unlock()
 		return err
 	}
 	s.mu.Lock()
+	if s.data == nil || s.data.Identity.UserID != valid.Identity.UserID {
+		s.bumpEpochAndCancelRenewLocked()
+	}
 	s.data = &valid
 	st := s.statusLocked()
 	cb := s.onChange
 	s.mu.Unlock()
+	s.persistMu.Unlock()
 	if cb != nil {
 		cb(st)
 	}
 	return nil
 }
 
-// Clear removes session.dat and any saved auto-renew credentials from disk and memory.
+// Clear removes session.dat and any saved auto-renew credentials from disk and memory,
+// bumping sessionEpoch and cancelling any in-flight auto-renewal so logout can never resurrect.
 func (s *Store) Clear() error {
-	path := filepath.Join(s.stateDir, SessionFileName)
-	err := os.Remove(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	_ = os.Remove(filepath.Join(s.stateDir, CredentialsFileName))
+	s.persistMu.Lock()
 	s.mu.Lock()
+	s.bumpEpochAndCancelRenewLocked()
 	s.data = nil
 	s.creds = nil
 	s.needsReauth = false
 	s.lastReauthUsername = ""
+	s.mu.Unlock()
+
+	path := filepath.Join(s.stateDir, SessionFileName)
+	err := os.Remove(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.persistMu.Unlock()
+		return err
+	}
+	_ = os.Remove(filepath.Join(s.stateDir, CredentialsFileName))
+
+	s.mu.RLock()
 	st := s.statusLocked()
 	cb := s.onChange
-	s.mu.Unlock()
+	s.mu.RUnlock()
+	s.persistMu.Unlock()
 	if cb != nil {
 		cb(st)
 	}
@@ -349,19 +423,77 @@ func (s *Store) Clear() error {
 }
 
 // Expire clears an upstream-rejected session both in memory and on disk,
-// notifying listeners once when transitioning from connected to signed out.
+// bumping sessionEpoch, cancelling in-flight renewals, and notifying listeners once.
 func (s *Store) Expire() {
-	path := filepath.Join(s.stateDir, SessionFileName)
-	_ = os.Remove(path)
+	s.persistMu.Lock()
 	s.mu.Lock()
+	s.bumpEpochAndCancelRenewLocked()
 	wasConnected := s.data != nil
 	s.data = nil
 	st := s.statusLocked()
 	cb := s.onChange
 	s.mu.Unlock()
+
+	_ = os.Remove(filepath.Join(s.stateDir, SessionFileName))
+	s.persistMu.Unlock()
+
 	if wasConnected && cb != nil {
 		cb(st)
 	}
+}
+
+func (s *Store) expireIfEpoch(expectedEpoch uint64) {
+	s.persistMu.Lock()
+	s.mu.Lock()
+	if s.sessionEpoch != expectedEpoch {
+		s.mu.Unlock()
+		s.persistMu.Unlock()
+		return
+	}
+	s.bumpEpochAndCancelRenewLocked()
+	wasConnected := s.data != nil
+	s.data = nil
+	st := s.statusLocked()
+	cb := s.onChange
+	s.mu.Unlock()
+
+	_ = os.Remove(filepath.Join(s.stateDir, SessionFileName))
+	s.persistMu.Unlock()
+
+	if wasConnected && cb != nil {
+		cb(st)
+	}
+}
+
+// ClearCredentialsForWebLogin clears previously saved direct-login credentials (credentials.dat
+// and in-memory creds) after fallback web login succeeds, bumping sessionEpoch and cancelling
+// any in-flight auto-renewal so stale credentials cannot overwrite or wipe the new web session.
+func (s *Store) ClearCredentialsForWebLogin() error {
+	s.persistMu.Lock()
+	s.mu.Lock()
+	s.bumpEpochAndCancelRenewLocked()
+	hadCreds := s.creds != nil
+	hadReauth := s.needsReauth || s.lastReauthUsername != ""
+	s.creds = nil
+	s.needsReauth = false
+	s.lastReauthUsername = ""
+	s.mu.Unlock()
+
+	err := os.Remove(filepath.Join(s.stateDir, CredentialsFileName))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.persistMu.Unlock()
+		return err
+	}
+
+	s.mu.RLock()
+	st := s.statusLocked()
+	cb := s.onChange
+	s.mu.RUnlock()
+	s.persistMu.Unlock()
+	if (hadCreds || hadReauth) && cb != nil {
+		cb(st)
+	}
+	return nil
 }
 
 // SetLoginActive toggles the login-in-progress indicator and notifies listeners.
@@ -433,8 +565,25 @@ func (s *Store) CurrentIdentity() (Identity, error) {
 
 // DoRequest sends an authenticated request to a path on the SpinShare origin,
 // merges any rotated Set-Cookie headers back to DPAPI session.dat, enforces the 4 MiB
-// page ceiling, and transparently auto-renews + replays once when saved credentials exist.
+// page ceiling, and transparently auto-renews + replays once when saved credentials exist
+// (except for CSRF-bearing POST requests, which must not replay stale tokens).
 func (s *Store) DoRequest(ctx context.Context, method, pathOrURL, contentType string, body io.Reader, timeout time.Duration) (statusCode int, finalURL *url.URL, respBody []byte, err error) {
+	return s.doRequest(ctx, method, pathOrURL, contentType, body, timeout, true)
+}
+
+// DoRequestNoAutoRenew sends an authenticated request without attempting silent auto-renew
+// replay on ErrSessionExpired (used for POST requests carrying single-session CSRF _token).
+func (s *Store) DoRequestNoAutoRenew(ctx context.Context, method, pathOrURL, contentType string, body io.Reader, timeout time.Duration) (statusCode int, finalURL *url.URL, respBody []byte, err error) {
+	return s.doRequest(ctx, method, pathOrURL, contentType, body, timeout, false)
+}
+
+func bodyContainsCSRFToken(buffered []byte) bool {
+	return bytes.Contains(buffered, []byte("form[_token]")) ||
+		bytes.Contains(buffered, []byte("form%5B_token%5D")) ||
+		bytes.Contains(buffered, []byte("_csrf_token"))
+}
+
+func (s *Store) doRequest(ctx context.Context, method, pathOrURL, contentType string, body io.Reader, timeout time.Duration, allowAutoRenew bool) (statusCode int, finalURL *url.URL, respBody []byte, err error) {
 	// Buffer small request bodies (<= 1 MiB) so we can replay seamlessly if auto-renew triggers.
 	// Large streaming uploads (> 1 MiB, e.g., chart .zip) use the stream directly because their
 	// preceding GET /upload already verifies/renews the session.
@@ -459,6 +608,9 @@ func (s *Store) DoRequest(ctx context.Context, method, pathOrURL, contentType st
 			}
 		}
 	}
+	if method == http.MethodPost && len(buffered) > 0 && bodyContainsCSRFToken(buffered) {
+		allowAutoRenew = false
+	}
 
 	makeBody := func() io.Reader {
 		if replayable {
@@ -472,16 +624,24 @@ func (s *Store) DoRequest(ctx context.Context, method, pathOrURL, contentType st
 
 	s.mu.RLock()
 	epochBefore := s.renewEpoch
+	sessEpochBefore := s.sessionEpoch
 	s.mu.RUnlock()
 
 	code, fURL, raw, reqErr := s.doRequestOnce(ctx, method, pathOrURL, contentType, makeBody(), timeout)
-	if errors.Is(reqErr, ErrSessionExpired) && replayable && s.HasSavedCredentials() {
+	if errors.Is(reqErr, ErrSessionExpired) && replayable && allowAutoRenew && s.HasSavedCredentials() {
 		if s.TryAutoRenew(ctx, true, epochBefore) {
-			return s.doRequestOnce(ctx, method, pathOrURL, contentType, makeBody(), timeout)
+			s.mu.RLock()
+			sessEpochAfter := s.sessionEpoch
+			s.mu.RUnlock()
+			code, fURL, raw, reqErr = s.doRequestOnce(ctx, method, pathOrURL, contentType, makeBody(), timeout)
+			if errors.Is(reqErr, ErrSessionExpired) {
+				s.expireIfEpoch(sessEpochAfter)
+			}
+			return code, fURL, raw, reqErr
 		}
 	}
 	if errors.Is(reqErr, ErrSessionExpired) {
-		s.Expire()
+		s.expireIfEpoch(sessEpochBefore)
 	}
 	return code, fURL, raw, reqErr
 }
@@ -493,6 +653,7 @@ func (s *Store) doRequestOnce(ctx context.Context, method, pathOrURL, contentTyp
 		return 0, nil, nil, ErrNotConnected
 	}
 	snapshot := cloneData(*s.data)
+	epochStart := s.sessionEpoch
 	s.mu.RUnlock()
 
 	targetURL := pathOrURL
@@ -561,21 +722,44 @@ func (s *Store) doRequestOnce(ctx context.Context, method, pathOrURL, contentTyp
 		return resp.StatusCode, resp.Request.URL, nil, errors.New("upstream page exceeds 4 MiB limit")
 	}
 
-	if LooksLikeLoginPage(resp.Request.URL, raw) {
+	if resp.StatusCode == http.StatusUnauthorized || LooksLikeLoginPage(resp.Request.URL, raw) {
 		return resp.StatusCode, resp.Request.URL, raw, ErrSessionExpired
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return resp.StatusCode, resp.Request.URL, raw, &HTTPStatusError{
+			StatusCode: resp.StatusCode,
+			Code:       "upstream_forbidden",
+			Message:    "upstream returned HTTP 403 Forbidden",
+		}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return resp.StatusCode, resp.Request.URL, raw, &HTTPStatusError{
+			StatusCode: resp.StatusCode,
+			Code:       "upstream_rate_limited",
+			Message:    "upstream returned HTTP 429 Too Many Requests",
+		}
+	}
+	if resp.StatusCode >= 500 {
+		return resp.StatusCode, resp.Request.URL, raw, &HTTPStatusError{
+			StatusCode: resp.StatusCode,
+			Code:       "upstream_server_error",
+			Message:    fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode),
+		}
 	}
 
 	rotated = append(rotated, resp.Cookies()...)
 	if len(rotated) > 0 {
-		s.mergeRotatedCookies(rotated)
+		s.mergeRotatedCookies(rotated, epochStart)
 	}
 	return resp.StatusCode, resp.Request.URL, raw, nil
 }
 
-func (s *Store) mergeRotatedCookies(incoming []*http.Cookie) {
+func (s *Store) mergeRotatedCookies(incoming []*http.Cookie, epochStart uint64) {
+	s.persistMu.Lock()
 	s.mu.RLock()
-	if s.data == nil {
+	if s.sessionEpoch != epochStart || s.data == nil {
 		s.mu.RUnlock()
+		s.persistMu.Unlock()
 		return
 	}
 	current := cloneData(*s.data)
@@ -583,11 +767,51 @@ func (s *Store) mergeRotatedCookies(incoming []*http.Cookie) {
 
 	merged := mergeCookies(current.Cookies, incoming)
 	if cookiesEqual(current.Cookies, merged) {
+		s.persistMu.Unlock()
 		return
 	}
 	current.Cookies = merged
-	// Atomically persist rotated cookies back to DPAPI session.dat.
-	_ = s.Save(current)
+	valid, err := ValidateData(current)
+	if err != nil {
+		s.persistMu.Unlock()
+		return
+	}
+	plain, err := fsguard.MarshalCompactJSON(valid)
+	if err != nil {
+		s.persistMu.Unlock()
+		return
+	}
+	enc, err := winutil.DPAPIProtect(plain, dpapiEntropy)
+	if err != nil {
+		s.persistMu.Unlock()
+		return
+	}
+	// Re-verify epoch hasn't changed (guaranteed under persistMu, double-checked defensively).
+	s.mu.RLock()
+	stillValid := s.sessionEpoch == epochStart && s.data != nil
+	s.mu.RUnlock()
+	if !stillValid {
+		s.persistMu.Unlock()
+		return
+	}
+	if err := fsguard.AtomicWriteFile(filepath.Join(s.stateDir, SessionFileName), enc, s.tempDir); err != nil {
+		s.persistMu.Unlock()
+		return
+	}
+	s.mu.Lock()
+	if s.sessionEpoch != epochStart {
+		s.mu.Unlock()
+		s.persistMu.Unlock()
+		return
+	}
+	s.data = &valid
+	st := s.statusLocked()
+	cb := s.onChange
+	s.mu.Unlock()
+	s.persistMu.Unlock()
+	if cb != nil {
+		cb(st)
+	}
 }
 
 func mergeCookies(existing []Cookie, incoming []*http.Cookie) []Cookie {
@@ -597,10 +821,7 @@ func mergeCookies(existing []Cookie, incoming []*http.Cookie) []Cookie {
 		if ic == nil || strings.TrimSpace(ic.Name) == "" || IsAnalyticsCookie(ic.Name) {
 			continue
 		}
-		dom := ic.Domain
-		if dom == "" {
-			dom = "spinsha.re"
-		}
+		dom := normalizeCookieDomain(ic.Domain)
 		if !IsSpinShareDomain(dom) {
 			continue
 		}
@@ -608,28 +829,39 @@ func mergeCookies(existing []Cookie, incoming []*http.Cookie) []Cookie {
 		if p == "" {
 			p = "/"
 		}
-		deleted := ic.MaxAge < 0 || (!ic.Expires.IsZero() && ic.Expires.Unix() <= nowUnix)
+
+		// Per RFC 6265 §5.3: Max-Age takes precedence over Expires.
+		var deleted bool
 		var expPtr *int64
-		if !ic.Expires.IsZero() && ic.Expires.Unix() > legacySessionCookieSentinel {
-			u := ic.Expires.Unix()
-			expPtr = &u
-		} else if ic.MaxAge > 0 {
+		switch {
+		case ic.MaxAge < 0:
+			deleted = true
+		case ic.MaxAge > 0:
 			u := nowUnix + int64(ic.MaxAge)
 			expPtr = &u
+		case !ic.Expires.IsZero():
+			expUnix := ic.Expires.Unix()
+			if expUnix <= nowUnix {
+				deleted = true
+			} else if expUnix > legacySessionCookieSentinel {
+				expPtr = &expUnix
+			}
 		}
 
+		// Match case-insensitively after stripping leading '.' from domains, removing any duplicates.
 		matched := false
 		for i := 0; i < len(out); i++ {
-			if out[i].Name == ic.Name && strings.EqualFold(out[i].Domain, dom) && out[i].Path == p {
-				if deleted {
+			if out[i].Name == ic.Name && normalizeCookieDomain(out[i].Domain) == dom && out[i].Path == p {
+				if deleted || matched {
 					out = append(out[:i], out[i+1:]...)
-				} else {
-					out[i].Value = ic.Value
-					out[i].Expires = expPtr
-					out[i].Secure = ic.Secure
+					i--
+					continue
 				}
+				out[i].Domain = dom
+				out[i].Value = ic.Value
+				out[i].Expires = expPtr
+				out[i].Secure = ic.Secure
 				matched = true
-				break
 			}
 		}
 		if !matched && !deleted {
@@ -688,8 +920,8 @@ func buildCookieHeader(cookies []Cookie, target *url.URL) string {
 	return strings.Join(parts, "; ")
 }
 
-// LooksLikeLoginPage detects SpinShare Symfony login redirects, embedded login forms,
-// or public SpinShare pages rendered with the anonymous <aside> navigation bar.
+// LooksLikeLoginPage detects SpinShare Symfony login redirects, real HTML <input name="_username">
+// login forms, or public SpinShare pages rendered with the anonymous <aside> navigation bar.
 func LooksLikeLoginPage(finalURL *url.URL, body []byte) bool {
 	if finalURL != nil && strings.HasPrefix(strings.ToLower(finalURL.Path), "/login") {
 		return true
@@ -699,10 +931,40 @@ func LooksLikeLoginPage(finalURL *url.URL, body []byte) bool {
 		limit = 65536
 	}
 	head := body[:limit]
-	if bytes.Contains(head, []byte(`name="_username"`)) {
+	if hasLoginUsernameInput(head) {
 		return true
 	}
 	return asideShowsAnonymousLogin(head)
+}
+
+func hasLoginUsernameInput(head []byte) bool {
+	if !bytes.Contains(bytes.ToLower(head), []byte("_username")) {
+		return false
+	}
+	doc, err := html.Parse(bytes.NewReader(head))
+	if err != nil {
+		return false
+	}
+	found := false
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if found {
+			return
+		}
+		if n.Type == html.ElementNode && n.Data == "input" {
+			for _, a := range n.Attr {
+				if a.Key == "name" && a.Val == "_username" {
+					found = true
+					return
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return found
 }
 
 // asideShowsAnonymousLogin parses the SpinShare site navigation <aside> block and returns

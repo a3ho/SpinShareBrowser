@@ -6,7 +6,11 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -81,7 +85,7 @@ type HostCallbacks struct {
 	PromptFolder      func(title, initialDir string) (string, error)
 	PromptZipFile     func(title string) (string, error)
 	PendingDialog     func() *HostDialog
-	ResolveHostDialog func(id, action string, remember bool) error
+	ResolveHostDialog func(id, action string, remember bool) (*HostDialog, error)
 	UpdateTrayLang    func(lang string)
 }
 
@@ -99,8 +103,11 @@ type BackendService struct {
 	mu    sync.RWMutex
 	hooks HostCallbacks
 
-	loginMu  sync.Mutex
-	loginCmd *exec.Cmd
+	loginMu   sync.Mutex
+	loginBusy bool
+	loginCmd  *exec.Cmd
+	loginDone chan struct{}
+	loginJob  windows.Handle
 }
 
 // NewBackendService creates the strongly-typed service layer wired to all Go core modules.
@@ -211,6 +218,19 @@ func (s *BackendService) DismissLoginPrompt(dismissed bool) (config.Config, erro
 	return s.cfg.SetLoginPromptDismissed(dismissed)
 }
 
+func isDialogCancelledError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) ||
+		errors.Is(err, windows.ERROR_CANCELLED) ||
+		errors.Is(err, syscall.Errno(0x800704C7)) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "cancelled") || strings.Contains(msg, "canceled")
+}
+
 func (s *BackendService) ChooseInstallDirectory(expectedRevision string) (ChooseDirectoryResult, error) {
 	if s.installer.ActiveCount() > 0 {
 		return ChooseDirectoryResult{}, errors.New("installer_busy")
@@ -221,15 +241,22 @@ func (s *BackendService) ChooseInstallDirectory(expectedRevision string) (Choose
 	}
 	chosen, err := h.PromptFolder("Choose Spin Rhythm XD Custom charts folder", s.cfg.TargetDir())
 	if err != nil {
+		if isDialogCancelledError(err) {
+			return ChooseDirectoryResult{Cancelled: true, Config: s.cfg.Snapshot(), TargetDir: s.cfg.TargetDir()}, nil
+		}
 		return ChooseDirectoryResult{}, err
 	}
 	if chosen == "" {
 		return ChooseDirectoryResult{Cancelled: true, Config: s.cfg.Snapshot(), TargetDir: s.cfg.TargetDir()}, nil
 	}
+	if s.installer.ActiveCount() > 0 {
+		return ChooseDirectoryResult{}, errors.New("installer_busy")
+	}
 	updated, err := s.cfg.SetCustomDirectory(expectedRevision, &chosen)
 	if err != nil {
 		return ChooseDirectoryResult{}, err
 	}
+	s.emit("config:updated", updated)
 	return ChooseDirectoryResult{Cancelled: false, Config: updated, TargetDir: s.cfg.TargetDir()}, nil
 }
 
@@ -237,11 +264,21 @@ func (s *BackendService) RestoreDefaultDirectory(expectedRevision string) (confi
 	if s.installer.ActiveCount() > 0 {
 		return config.Config{}, errors.New("installer_busy")
 	}
-	return s.cfg.SetCustomDirectory(expectedRevision, nil)
+	updated, err := s.cfg.SetCustomDirectory(expectedRevision, nil)
+	if err != nil {
+		return config.Config{}, err
+	}
+	s.emit("config:updated", updated)
+	return updated, nil
 }
 
 func (s *BackendService) ConfirmInstallDirectory(expectedRevision string) (config.Config, error) {
-	return s.cfg.ConfirmInstallDirectory(expectedRevision)
+	updated, err := s.cfg.ConfirmInstallDirectory(expectedRevision)
+	if err != nil {
+		return config.Config{}, err
+	}
+	s.emit("config:updated", updated)
+	return updated, nil
 }
 
 // --- Window & External Links ---
@@ -262,10 +299,10 @@ func (s *BackendService) GetWindowState() WindowState {
 	return h.WindowState()
 }
 
-func (s *BackendService) ResolveDialog(id, action string, remember bool) error {
+func (s *BackendService) ResolveDialog(id, action string, remember bool) (*HostDialog, error) {
 	h := s.getHooks()
 	if h.ResolveHostDialog == nil {
-		return nil
+		return nil, nil
 	}
 	return h.ResolveHostDialog(id, action, remember)
 }
@@ -338,7 +375,14 @@ func (s *BackendService) IndexInstallations(expectedRevision string) (installer.
 }
 
 func (s *BackendService) DeleteChart(expectedRevision string, songID int64, fileReference, updateHash string) (installer.DeleteResult, error) {
-	return s.installer.DeleteChart(expectedRevision, songID, fileReference, updateHash)
+	res, err := s.installer.DeleteChart(expectedRevision, songID, fileReference, updateHash)
+	if err != nil {
+		return installer.DeleteResult{}, err
+	}
+	if s.autoupdate != nil {
+		s.autoupdate.RemoveBaseline(fileReference)
+	}
+	return res, nil
 }
 
 func (s *BackendService) RunAutoUpdate() autoupdate.RunResult {
@@ -358,6 +402,19 @@ func (s *BackendService) GetSessionStatus() session.Status {
 }
 
 func (s *BackendService) LoginWithPassword(ctx context.Context, username, password string, keepSignedIn bool) (session.Status, error) {
+	s.loginMu.Lock()
+	if s.loginBusy || s.loginCmd != nil {
+		s.loginMu.Unlock()
+		return s.session.Status(), session.ErrLoginInProgress
+	}
+	s.loginBusy = true
+	s.loginMu.Unlock()
+	defer func() {
+		s.loginMu.Lock()
+		s.loginBusy = false
+		s.loginMu.Unlock()
+	}()
+
 	st, err := s.session.LoginWithCredentials(ctx, username, password, keepSignedIn)
 	if err == nil && st.Connected {
 		_, _ = s.cfg.SetLoginPromptDismissed(true)
@@ -370,20 +427,31 @@ func (s *BackendService) CancelLogin() error {
 
 	s.loginMu.Lock()
 	cmd := s.loginCmd
+	done := s.loginDone
 	s.loginMu.Unlock()
 	if cmd != nil && cmd.Process != nil {
 		pid := uint32(cmd.Process.Pid)
 		// Send graceful WM_CLOSE first so the child cleans up cookies and temp profile cleanly.
 		sendCloseToPID(pid)
-		go func(c *exec.Cmd) {
-			time.Sleep(1200 * time.Millisecond)
+		go func(c *exec.Cmd, d chan struct{}) {
+			timer := time.NewTimer(1500 * time.Millisecond)
+			defer timer.Stop()
+			if d != nil {
+				select {
+				case <-d:
+					return
+				case <-timer.C:
+				}
+			} else {
+				<-timer.C
+			}
 			s.loginMu.Lock()
 			stillSame := s.loginCmd == c
 			s.loginMu.Unlock()
 			if stillSame && c.Process != nil {
 				_ = c.Process.Kill()
 			}
-		}(cmd)
+		}(cmd, done)
 	}
 	return nil
 }
@@ -406,9 +474,9 @@ func (s *BackendService) StartLogin() error {
 		focusProcessWindow(pid)
 		return nil
 	}
-	if s.session.Status().LoginActive {
+	if s.loginBusy || s.session.Status().LoginActive {
 		s.loginMu.Unlock()
-		return nil
+		return session.ErrLoginInProgress
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -421,31 +489,47 @@ func (s *BackendService) StartLogin() error {
 		s.loginMu.Unlock()
 		return err
 	}
+	jobHandle := bindProcessKillOnJobClose(uint32(cmd.Process.Pid))
+	doneCh := make(chan struct{})
 	s.loginCmd = cmd
+	s.loginDone = doneCh
+	s.loginJob = jobHandle
 	s.session.SetWebLoginActive(true)
 	s.loginMu.Unlock()
 
 	go func() {
 		err := cmd.Wait()
 		s.loginMu.Lock()
+		var jobToClose windows.Handle
 		if s.loginCmd == cmd {
 			s.loginCmd = nil
+			s.loginDone = nil
+			jobToClose = s.loginJob
+			s.loginJob = 0
 		}
+		noActiveHelper := s.loginCmd == nil
 		s.loginMu.Unlock()
-		s.session.SetWebLoginActive(false)
-		if err == nil {
-			_ = s.session.Load()
-			s.session.ClearNeedsReauth()
-			if s.session.Status().Connected {
-				_, _ = s.cfg.SetLoginPromptDismissed(true)
-			}
-			s.emit("session:updated", s.session.Status())
-			return
+
+		if jobToClose != 0 {
+			_ = windows.CloseHandle(jobToClose)
 		}
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == loginhelper.ExitCaptured {
+		close(doneCh)
+		if noActiveHelper {
+			cleanupStaleLoginProfiles(s.cfg.TempDir())
+		}
+
+		s.session.SetWebLoginActive(false)
+		captured := err == nil
+		if !captured {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) && exitErr.ExitCode() == loginhelper.ExitCaptured {
+				captured = true
+			}
+		}
+		if captured {
 			_ = s.session.Load()
 			s.session.ClearNeedsReauth()
+			s.session.ClearCredentialsForWebLogin()
 			if s.session.Status().Connected {
 				_, _ = s.cfg.SetLoginPromptDismissed(true)
 			}
@@ -455,31 +539,94 @@ func (s *BackendService) StartLogin() error {
 	return nil
 }
 
+func bindProcessKillOnJobClose(pid uint32) windows.Handle {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil || job == 0 {
+		return 0
+	}
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	_, err = windows.SetInformationJobObject(
+		job,
+		windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)),
+	)
+	if err != nil {
+		_ = windows.CloseHandle(job)
+		return 0
+	}
+	proc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, pid)
+	if err != nil {
+		_ = windows.CloseHandle(job)
+		return 0
+	}
+	defer windows.CloseHandle(proc)
+	if err := windows.AssignProcessToJobObject(job, proc); err != nil {
+		_ = windows.CloseHandle(job)
+		return 0
+	}
+	return job
+}
+
+func cleanupStaleLoginProfiles(tempDir string) {
+	if tempDir == "" {
+		return
+	}
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "login-") {
+			continue
+		}
+		p := filepath.Join(tempDir, e.Name())
+		for attempt := 0; attempt < 4; attempt++ {
+			if err := os.RemoveAll(p); err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+}
+
 var (
-	svcUser32               = windows.NewLazySystemDLL("user32.dll")
-	svcEnumWindows          = svcUser32.NewProc("EnumWindows")
-	svcGetWindowThreadPID   = svcUser32.NewProc("GetWindowThreadProcessId")
-	svcIsWindowVisible      = svcUser32.NewProc("IsWindowVisible")
-	svcShowWindow           = svcUser32.NewProc("ShowWindow")
-	svcSetForegroundWindow  = svcUser32.NewProc("SetForegroundWindow")
-	svcPostMessageW         = svcUser32.NewProc("PostMessageW")
+	svcUser32              = windows.NewLazySystemDLL("user32.dll")
+	svcEnumWindows         = svcUser32.NewProc("EnumWindows")
+	svcGetWindowThreadPID  = svcUser32.NewProc("GetWindowThreadProcessId")
+	svcIsWindowVisible     = svcUser32.NewProc("IsWindowVisible")
+	svcShowWindow          = svcUser32.NewProc("ShowWindow")
+	svcSetForegroundWindow = svcUser32.NewProc("SetForegroundWindow")
+	svcPostMessageW        = svcUser32.NewProc("PostMessageW")
 )
 
-func findWindowForPID(targetPID uint32) uintptr {
-	var found uintptr
-	cb := windows.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
-		var pid uint32
-		_, _, _ = svcGetWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-		if pid == targetPID {
-			if vis, _, _ := svcIsWindowVisible.Call(hwnd); vis != 0 {
-				found = hwnd
-				return 0 // stop enumeration
-			}
-		}
+type enumWindowCtx struct {
+	targetPID uint32
+	found     uintptr
+}
+
+var enumWindowCallback = windows.NewCallback(func(hwnd uintptr, lParam unsafe.Pointer) uintptr {
+	if lParam == nil {
 		return 1
-	})
-	_, _, _ = svcEnumWindows.Call(cb, 0)
-	return found
+	}
+	ctx := (*enumWindowCtx)(lParam)
+	var pid uint32
+	_, _, _ = svcGetWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid == ctx.targetPID {
+		if vis, _, _ := svcIsWindowVisible.Call(hwnd); vis != 0 {
+			ctx.found = hwnd
+			return 0 // stop enumeration
+		}
+	}
+	return 1
+})
+
+func findWindowForPID(targetPID uint32) uintptr {
+	ctx := enumWindowCtx{targetPID: targetPID}
+	_, _, _ = svcEnumWindows.Call(enumWindowCallback, uintptr(unsafe.Pointer(&ctx)))
+	runtime.KeepAlive(&ctx)
+	return ctx.found
 }
 
 func focusProcessWindow(targetPID uint32) {
@@ -497,14 +644,32 @@ func sendCloseToPID(targetPID uint32) {
 	}
 }
 
-// killLoginHelper terminates any dangling isolated login child process when the main app exits.
+// killLoginHelper gracefully closes (WM_CLOSE + up to 1.5s wait) and falls back to killing
+// any dangling isolated login child process when the main app exits, then cleans Temp/login-*.
 func (s *BackendService) killLoginHelper() {
 	s.loginMu.Lock()
 	cmd := s.loginCmd
+	done := s.loginDone
 	s.loginMu.Unlock()
+
 	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
+		sendCloseToPID(uint32(cmd.Process.Pid))
+		if done != nil {
+			select {
+			case <-done:
+			case <-time.After(1500 * time.Millisecond):
+				_ = cmd.Process.Kill()
+				select {
+				case <-done:
+				case <-time.After(500 * time.Millisecond):
+				}
+			}
+		} else {
+			time.Sleep(1500 * time.Millisecond)
+			_ = cmd.Process.Kill()
+		}
 	}
+	cleanupStaleLoginProfiles(s.cfg.TempDir())
 }
 
 func (s *BackendService) Logout() error {
@@ -591,6 +756,9 @@ func (s *BackendService) PickUploadZip() (PickZipResult, error) {
 	}
 	chosen, err := h.PromptZipFile("Choose SpinShare chart backup (.zip)")
 	if err != nil {
+		if isDialogCancelledError(err) {
+			return PickZipResult{Cancelled: true}, nil
+		}
 		return PickZipResult{}, err
 	}
 	if chosen == "" {

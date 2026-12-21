@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import {
   DIFFICULTIES,
@@ -36,6 +36,7 @@ interface ChartCardProps {
 
 export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTagClick = true }) => {
   const t = useT();
+  const headingId = useId();
   const locale = useAppStore((s) => s.locale);
   const exiting = useAppStore((s) => s.exiting);
   const openExternal = useAppStore((s) => s.openExternal);
@@ -81,8 +82,47 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
   // Own chart 2-step delete
   const [confirmOwnDelete, setConfirmOwnDelete] = useState(false);
   const [deletingOwn, setDeletingOwn] = useState(false);
+  const ownDeleteTimerRef = useRef<number | null>(null);
 
   const [allTagsOpen, setAllTagsOpen] = useState(false);
+  const tagsTrackRef = useRef<HTMLDivElement>(null);
+  const [tagsOverflowCount, setTagsOverflowCount] = useState(0);
+
+  useEffect(() => {
+    return () => {
+      if (ownDeleteTimerRef.current !== null) {
+        window.clearTimeout(ownDeleteTimerRef.current);
+        ownDeleteTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = tagsTrackRef.current;
+    if (!el || chart.tags.length === 0) {
+      setTagsOverflowCount(0);
+      return;
+    }
+    const measureTags = () => {
+      if (el.scrollWidth <= el.clientWidth + 1) {
+        setTagsOverflowCount(0);
+        return;
+      }
+      const trackRight = el.getBoundingClientRect().right;
+      let hidden = 0;
+      for (const child of Array.from(el.children)) {
+        if (child.getBoundingClientRect().right > trackRight + 1) {
+          hidden++;
+        }
+      }
+      setTagsOverflowCount(Math.max(1, hidden));
+    };
+    measureTags();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measureTags);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [chart.tags]);
 
   const coverSrc =
     !coverFailed && chart.coverCandidates[coverIdx]
@@ -96,6 +136,27 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
   const descriptionTokens = useMemo(
     () => (chart.description ? tokenizeDescription(chart.description) : []),
     [chart.description],
+  );
+  const descriptionNodes = useMemo(
+    () =>
+      descriptionTokens.map((tok, i) =>
+        tok.type === 'link' && tok.href ? (
+          <a
+            key={i}
+            href={tok.href}
+            className={styles.descLink}
+            onClick={(e) => {
+              e.preventDefault();
+              void openExternal(tok.href!);
+            }}
+          >
+            {tok.value}
+          </a>
+        ) : (
+          <React.Fragment key={i}>{tok.value}</React.Fragment>
+        ),
+      ),
+    [descriptionTokens, openExternal],
   );
 
   const isOwnChart = session.connected && chart.uploaderId !== null && chart.uploaderId === session.userId;
@@ -135,9 +196,19 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
 
   const handleOwnDelete = async () => {
     if (!confirmOwnDelete) {
+      if (ownDeleteTimerRef.current !== null) {
+        window.clearTimeout(ownDeleteTimerRef.current);
+      }
       setConfirmOwnDelete(true);
-      window.setTimeout(() => setConfirmOwnDelete(false), 3600);
+      ownDeleteTimerRef.current = window.setTimeout(() => {
+        ownDeleteTimerRef.current = null;
+        setConfirmOwnDelete(false);
+      }, 3600);
       return;
+    }
+    if (ownDeleteTimerRef.current !== null) {
+      window.clearTimeout(ownDeleteTimerRef.current);
+      ownDeleteTimerRef.current = null;
     }
     setDeletingOwn(true);
     try {
@@ -222,7 +293,7 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
 
           <div className={styles.titleBlock}>
             <div className={styles.titleRow}>
-              <h2 className={styles.title} id={`song-title-${chart.id}`} tabIndex={-1}>
+              <h2 className={styles.title} id={headingId} tabIndex={-1}>
                 {chart.title}
               </h2>
               <button
@@ -352,30 +423,14 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
                 expandHintLabel={t('card.expandHint')}
                 className={styles.description}
               >
-                {descriptionTokens.map((tok, i) =>
-                  tok.type === 'link' && tok.href ? (
-                    <a
-                      key={i}
-                      href={tok.href}
-                      className={styles.descLink}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        void openExternal(tok.href!);
-                      }}
-                    >
-                      {tok.value}
-                    </a>
-                  ) : (
-                    <React.Fragment key={i}>{tok.value}</React.Fragment>
-                  ),
-                )}
+                {descriptionNodes}
               </AnchoredDisclosure>
             )}
 
             {chart.tags.length > 0 && (
               <div className={styles.tagsLine}>
-                <div className={styles.tagsTrack}>
-                  {chart.tags.slice(0, 6).map((tag, idx) => {
+                <div ref={tagsTrackRef} className={styles.tagsTrack}>
+                  {chart.tags.map((tag, idx) => {
                     const key = chart.tagKeys[idx];
                     const active = selectedTags.includes(key);
                     return (
@@ -392,7 +447,7 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
                     );
                   })}
                 </div>
-                {chart.tags.length > 6 && (
+                {tagsOverflowCount > 0 && (
                   <Popover.Root open={allTagsOpen} onOpenChange={setAllTagsOpen}>
                     <Popover.Trigger asChild>
                       <button
@@ -400,7 +455,7 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
                         className={styles.tagsMoreBtn}
                         aria-label={t('tags.allTagsAria', { count: chart.tags.length })}
                       >
-                        +{chart.tags.length - 6}
+                        {t('tags.more', { count: tagsOverflowCount })}
                       </button>
                     </Popover.Trigger>
                     <Popover.Portal>
@@ -419,10 +474,13 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
                             <button
                               key={key}
                               type="button"
+                              disabled={!allowTagClick}
                               className={`${styles.tagChip} ${active ? styles.tagChipSelected : ''}`}
                               onClick={() => {
-                                if (allowTagClick) addTag(key, tag);
-                                setAllTagsOpen(false);
+                                if (allowTagClick) {
+                                  addTag(key, tag);
+                                  setAllTagsOpen(false);
+                                }
                               }}
                             >
                               {tag}

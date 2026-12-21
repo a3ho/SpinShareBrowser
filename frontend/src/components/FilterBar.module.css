@@ -60,7 +60,9 @@
   .syncBtn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
+    min-width: 118px;
     height: 32px;
     padding: 0 11px;
     border-radius: var(--radius-control);
@@ -227,6 +229,10 @@
     gap: 8px;
     margin-left: auto;
     align-self: flex-end;
+  }
+
+  .applyBtn {
+    min-width: 96px;
   }
 
   .pendingApply {

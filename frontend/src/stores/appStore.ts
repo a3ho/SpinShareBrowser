@@ -30,6 +30,7 @@ interface AppStoreState {
   uploadOpen: boolean;
   syncPlaylistId: number | null;
   profileUserId: number | null;
+  savedScrollY: number;
   chartOverlay: ChartOverlayState | null;
   hostDialog: HostDialog | null;
 
@@ -44,6 +45,7 @@ interface AppStoreState {
     sessionConnected?: boolean;
     sessionAutoRenewing?: boolean;
   }) => void;
+  reloadBootstrapConfig: () => Promise<boolean>;
   setConfig: (cfg: Config, targetDir?: string) => void;
   setWindowState: (ws: WindowState) => void;
   setExiting: (exiting: boolean) => void;
@@ -90,6 +92,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   uploadOpen: false,
   syncPlaylistId: null,
   profileUserId: null,
+  savedScrollY: 0,
   chartOverlay: null,
   hostDialog: null,
 
@@ -111,6 +114,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       hostDialog: data.pendingDialog ?? null,
       onboardingAuthActive: showOnboarding,
     });
+  },
+
+  reloadBootstrapConfig: async () => {
+    try {
+      const boot = await getBridge().getBootstrap();
+      get().setConfig(boot.config, boot.targetDir);
+      return true;
+    } catch {
+      return false;
+    }
   },
 
   setConfig: (cfg, targetDir) => {
@@ -143,7 +156,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setPlaylistsOpen: (open) => set({ playlistsOpen: open }),
   setUploadOpen: (open) => set({ uploadOpen: open }),
   setSyncPlaylistId: (id) => set({ syncPlaylistId: id }),
-  openProfile: (userId) => set({ profileUserId: userId, chartOverlay: null }),
+  openProfile: (userId) =>
+    set((s) => ({
+      profileUserId: userId,
+      chartOverlay: null,
+      savedScrollY:
+        s.profileUserId === null && typeof window !== 'undefined' ? window.scrollY : s.savedScrollY,
+    })),
   closeProfile: () => set({ profileUserId: null }),
   openChartOverlay: (title, songIds) => set({ chartOverlay: { title, songIds } }),
   closeChartOverlay: () => set({ chartOverlay: null }),
@@ -189,8 +208,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   resolveHostDialog: async (action, remember = false) => {
     const dlg = get().hostDialog;
     if (!dlg) return;
-    await getBridge().resolveDialog(dlg.id, action, remember);
-    set({ hostDialog: null });
+    const next = await getBridge().resolveDialog(dlg.id, action, remember);
+    if (next && typeof next === 'object' && 'id' in next && next.id) {
+      set({ hostDialog: next });
+    } else {
+      set((s) => (s.hostDialog?.id === dlg.id ? { hostDialog: null } : s));
+    }
   },
 
   windowAction: async (action) => {

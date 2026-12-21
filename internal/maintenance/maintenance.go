@@ -172,7 +172,7 @@ func startWatchdog(parentPID uint32, done <-chan struct{}) {
 		go func() {
 			h, err := winutil.OpenProcessForSync(parentPID)
 			if err != nil {
-				return
+				os.Exit(ExitParentExited)
 			}
 			defer windows.CloseHandle(h)
 			for {

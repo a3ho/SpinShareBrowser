@@ -32,40 +32,52 @@ const (
 	dtWordBreak       = 0x0010
 	dtEndEllipsis     = 0x8000
 	transparentBkMode = 1
+	logPixelsX        = 88
+	mdtEffectiveDPI   = 0
+	monDefToNearest   = 2
 
-	toastWidth  = int32(340)
-	toastHeight = int32(84)
+	toastLogicalWidth  = int32(340)
+	toastLogicalHeight = int32(84)
 )
 
 var (
-	toastUser32           = windows.NewLazySystemDLL("user32.dll")
-	toastGdi32            = windows.NewLazySystemDLL("gdi32.dll")
-	toastDwm              = windows.NewLazySystemDLL("dwmapi.dll")
-	toastRegisterClassExW = toastUser32.NewProc("RegisterClassExW")
-	toastCreateWindowExW  = toastUser32.NewProc("CreateWindowExW")
-	toastDefWindowProcW   = toastUser32.NewProc("DefWindowProcW")
-	toastShowWindow       = toastUser32.NewProc("ShowWindow")
-	toastDestroyWindow    = toastUser32.NewProc("DestroyWindow")
-	toastSetLayeredAttr   = toastUser32.NewProc("SetLayeredWindowAttributes")
-	toastSysParamInfoW    = toastUser32.NewProc("SystemParametersInfoW")
-	toastBeginPaint       = toastUser32.NewProc("BeginPaint")
-	toastEndPaint         = toastUser32.NewProc("EndPaint")
-	toastFillRect         = toastUser32.NewProc("FillRect")
-	toastDrawTextW        = toastUser32.NewProc("DrawTextW")
-	toastGetMessageW      = toastUser32.NewProc("GetMessageW")
-	toastTranslateMessage = toastUser32.NewProc("TranslateMessage")
-	toastDispatchMessageW = toastUser32.NewProc("DispatchMessageW")
-	toastPostQuitMessage  = toastUser32.NewProc("PostQuitMessage")
-	toastPostMessageW     = toastUser32.NewProc("PostMessageW")
-	toastSetTimer         = toastUser32.NewProc("SetTimer")
-	toastKillTimer        = toastUser32.NewProc("KillTimer")
-	toastCreateSolidBrush = toastGdi32.NewProc("CreateSolidBrush")
-	toastCreateFontW      = toastGdi32.NewProc("CreateFontW")
-	toastSelectObject     = toastGdi32.NewProc("SelectObject")
-	toastDeleteObject     = toastGdi32.NewProc("DeleteObject")
-	toastSetBkMode        = toastGdi32.NewProc("SetBkMode")
-	toastSetTextColor     = toastGdi32.NewProc("SetTextColor")
-	toastDwmSetWinAttr    = toastDwm.NewProc("DwmSetWindowAttribute")
+	toastUser32             = windows.NewLazySystemDLL("user32.dll")
+	toastGdi32              = windows.NewLazySystemDLL("gdi32.dll")
+	toastDwm                = windows.NewLazySystemDLL("dwmapi.dll")
+	toastShcore             = windows.NewLazySystemDLL("shcore.dll")
+	toastRegisterClassExW   = toastUser32.NewProc("RegisterClassExW")
+	toastCreateWindowExW    = toastUser32.NewProc("CreateWindowExW")
+	toastDefWindowProcW     = toastUser32.NewProc("DefWindowProcW")
+	toastShowWindow         = toastUser32.NewProc("ShowWindow")
+	toastDestroyWindow      = toastUser32.NewProc("DestroyWindow")
+	toastSetLayeredAttr     = toastUser32.NewProc("SetLayeredWindowAttributes")
+	toastSysParamInfoW      = toastUser32.NewProc("SystemParametersInfoW")
+	toastMonitorFromPoint   = toastUser32.NewProc("MonitorFromPoint")
+	toastGetDpiForSystem    = toastUser32.NewProc("GetDpiForSystem")
+	toastGetDC              = toastUser32.NewProc("GetDC")
+	toastReleaseDC          = toastUser32.NewProc("ReleaseDC")
+	toastSetWindowRgn       = toastUser32.NewProc("SetWindowRgn")
+	toastBeginPaint         = toastUser32.NewProc("BeginPaint")
+	toastEndPaint           = toastUser32.NewProc("EndPaint")
+	toastFillRect           = toastUser32.NewProc("FillRect")
+	toastDrawTextW          = toastUser32.NewProc("DrawTextW")
+	toastGetMessageW        = toastUser32.NewProc("GetMessageW")
+	toastTranslateMessage   = toastUser32.NewProc("TranslateMessage")
+	toastDispatchMessageW   = toastUser32.NewProc("DispatchMessageW")
+	toastPostQuitMessage    = toastUser32.NewProc("PostQuitMessage")
+	toastPostMessageW       = toastUser32.NewProc("PostMessageW")
+	toastSetTimer           = toastUser32.NewProc("SetTimer")
+	toastKillTimer          = toastUser32.NewProc("KillTimer")
+	toastCreateSolidBrush   = toastGdi32.NewProc("CreateSolidBrush")
+	toastCreateRoundRectRgn = toastGdi32.NewProc("CreateRoundRectRgn")
+	toastCreateFontW        = toastGdi32.NewProc("CreateFontW")
+	toastGetDeviceCaps      = toastGdi32.NewProc("GetDeviceCaps")
+	toastSelectObject       = toastGdi32.NewProc("SelectObject")
+	toastDeleteObject       = toastGdi32.NewProc("DeleteObject")
+	toastSetBkMode          = toastGdi32.NewProc("SetBkMode")
+	toastSetTextColor       = toastGdi32.NewProc("SetTextColor")
+	toastDwmSetWinAttr      = toastDwm.NewProc("DwmSetWindowAttribute")
+	toastGetDpiForMonitor   = toastShcore.NewProc("GetDpiForMonitor")
 )
 
 type toastRect struct{ Left, Top, Right, Bottom int32 }
@@ -100,10 +112,27 @@ type toastMsg struct {
 	Pt      struct{ X, Y int32 }
 }
 
+type toastMetrics struct {
+	width       int32
+	height      int32
+	margin      int32
+	cornerR     int32
+	accentW     int32
+	padLeft     int32
+	padRight    int32
+	titleTop    int32
+	titleBottom int32
+	bodyTop     int32
+	bodyBottom  int32
+	titleFontH  int32
+	bodyFontH   int32
+}
+
 type toastState struct {
 	titleUTF16  []uint16
 	bodyUTF16   []uint16
 	accentColor uintptr
+	metrics     toastMetrics
 	startTime   time.Time
 	fadeIn      time.Duration
 	hold        time.Duration
@@ -112,14 +141,81 @@ type toastState struct {
 }
 
 var (
+	toastCreateMu  sync.Mutex
 	toastMu        sync.Mutex
+	toastGen       uint64
 	activeToastMap = map[uintptr]*toastState{}
 	latestHWND     uintptr
+	latestDone     chan struct{}
 	toastRegOnce   sync.Once
 	toastClassName *uint16
 	toastFontFace  *uint16
 	toastWndProcCB uintptr
 )
+
+func scaleToastDPI(logical, dpi int32) int32 {
+	if dpi <= 0 {
+		dpi = 96
+	}
+	v := (logical*dpi + 48) / 96
+	if v < 1 && logical > 0 {
+		return 1
+	}
+	return v
+}
+
+func computeToastMetrics(dpi int32) toastMetrics {
+	if dpi < 96 || dpi > 480 {
+		dpi = 96
+	}
+	w := scaleToastDPI(toastLogicalWidth, dpi)
+	h := scaleToastDPI(toastLogicalHeight, dpi)
+	return toastMetrics{
+		width:       w,
+		height:      h,
+		margin:      scaleToastDPI(18, dpi),
+		cornerR:     scaleToastDPI(8, dpi),
+		accentW:     scaleToastDPI(4, dpi),
+		padLeft:     scaleToastDPI(16, dpi),
+		padRight:    scaleToastDPI(14, dpi),
+		titleTop:    scaleToastDPI(12, dpi),
+		titleBottom: scaleToastDPI(34, dpi),
+		bodyTop:     scaleToastDPI(36, dpi),
+		bodyBottom:  h - scaleToastDPI(10, dpi),
+		titleFontH:  scaleToastDPI(14, dpi),
+		bodyFontH:   scaleToastDPI(13, dpi),
+	}
+}
+
+func queryToastDPI(work toastRect) int32 {
+	if toastGetDpiForMonitor.Find() == nil && toastMonitorFromPoint.Find() == nil {
+		// On 64-bit Windows, POINT{X, Y} is passed by value packed into a single 64-bit register.
+		ptX := work.Right - 1
+		ptY := work.Bottom - 1
+		packedPt := uintptr(uint64(uint32(ptX)) | (uint64(uint32(ptY)) << 32))
+		hMon, _, _ := toastMonitorFromPoint.Call(packedPt, monDefToNearest)
+		if hMon != 0 {
+			var dpiX, dpiY uint32
+			hr, _, _ := toastGetDpiForMonitor.Call(hMon, mdtEffectiveDPI, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY)))
+			if hr == 0 && dpiX >= 96 && dpiX <= 480 {
+				return int32(dpiX)
+			}
+		}
+	}
+	if toastGetDpiForSystem.Find() == nil {
+		if r, _, _ := toastGetDpiForSystem.Call(); r >= 96 && r <= 480 {
+			return int32(r)
+		}
+	}
+	if hdc, _, _ := toastGetDC.Call(0); hdc != 0 {
+		dpi, _, _ := toastGetDeviceCaps.Call(hdc, logPixelsX)
+		toastReleaseDC.Call(0, hdc)
+		if dpi >= 96 && dpi <= 480 {
+			return int32(dpi)
+		}
+	}
+	return 96
+}
 
 func ensureToastClass(hInstance windows.Handle) {
 	toastRegOnce.Do(func() {
@@ -150,26 +246,30 @@ func toastStaticWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 		hdc, _, _ := toastBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		if hdc != 0 {
 			st := getToastState(hwnd)
+			m := computeToastMetrics(96)
+			if st != nil {
+				m = st.metrics
+			}
 			bgBrush, _, _ := toastCreateSolidBrush.Call(0x00312A29) // #292a31 in BGR
-			full := toastRect{0, 0, toastWidth, toastHeight}
+			full := toastRect{0, 0, m.width, m.height}
 			toastFillRect.Call(hdc, uintptr(unsafe.Pointer(&full)), bgBrush)
 			toastDeleteObject.Call(bgBrush)
 
 			if st != nil {
 				barBrush, _, _ := toastCreateSolidBrush.Call(st.accentColor)
-				bar := toastRect{0, 0, 4, toastHeight}
+				bar := toastRect{0, 0, m.accentW, m.height}
 				toastFillRect.Call(hdc, uintptr(unsafe.Pointer(&bar)), barBrush)
 				toastDeleteObject.Call(barBrush)
 
 				toastSetBkMode.Call(hdc, transparentBkMode)
 
 				titleFont, _, _ := toastCreateFontW.Call(
-					uintptr(^uint32(14)+1), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
+					uintptr(^uint32(m.titleFontH)+1), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
 					uintptr(unsafe.Pointer(toastFontFace)),
 				)
 				oldFont, _, _ := toastSelectObject.Call(hdc, titleFont)
 				toastSetTextColor.Call(hdc, 0x00F7F3F2) // #f2f3f7
-				tr := toastRect{16, 12, toastWidth - 14, 34}
+				tr := toastRect{m.padLeft, m.titleTop, m.width - m.padRight, m.titleBottom}
 				if len(st.titleUTF16) > 1 {
 					toastDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&st.titleUTF16[0])), uintptr(len(st.titleUTF16)-1), uintptr(unsafe.Pointer(&tr)), dtLeft|dtEndEllipsis)
 				}
@@ -177,12 +277,12 @@ func toastStaticWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 				toastDeleteObject.Call(titleFont)
 
 				bodyFont, _, _ := toastCreateFontW.Call(
-					uintptr(^uint32(13)+1), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
+					uintptr(^uint32(m.bodyFontH)+1), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
 					uintptr(unsafe.Pointer(toastFontFace)),
 				)
 				oldFont2, _, _ := toastSelectObject.Call(hdc, bodyFont)
 				toastSetTextColor.Call(hdc, 0x00D5CBC8) // #c8cbd5
-				br := toastRect{16, 36, toastWidth - 14, toastHeight - 10}
+				br := toastRect{m.padLeft, m.bodyTop, m.width - m.padRight, m.bodyBottom}
 				if len(st.bodyUTF16) > 1 {
 					toastDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&st.bodyUTF16[0])), uintptr(len(st.bodyUTF16)-1), uintptr(unsafe.Pointer(&br)), dtLeft|dtWordBreak|dtEndEllipsis)
 				}
@@ -243,12 +343,21 @@ func ShowQuietToast(title, body string, isError bool, onClick func()) {
 	if winutil.IsFullscreenAppActive() {
 		return
 	}
-	go runToastWindow(title, body, isError, onClick)
+	toastMu.Lock()
+	toastGen++
+	gen := toastGen
+	oldHWND := latestHWND
+	toastMu.Unlock()
+	if oldHWND != 0 {
+		toastPostMessageW.Call(oldHWND, wmClose, 0, 0)
+	}
+	go runToastWindow(gen, title, body, isError, onClick)
 }
 
 // DismissQuietToast closes any active quiet toast immediately (e.g. when main window opens).
 func DismissQuietToast() {
 	toastMu.Lock()
+	toastGen++
 	hwnd := latestHWND
 	toastMu.Unlock()
 	if hwnd != 0 {
@@ -256,10 +365,40 @@ func DismissQuietToast() {
 	}
 }
 
-func runToastWindow(title, body string, isError bool, onClick func()) {
+func runToastWindow(gen uint64, title, body string, isError bool, onClick func()) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	DismissQuietToast()
+
+	// Serialize teardown of any prior toast and creation of the new HWND so concurrent
+	// toasts never overwrite latestHWND or overlap on screen.
+	toastCreateMu.Lock()
+	toastMu.Lock()
+	if gen != toastGen {
+		toastMu.Unlock()
+		toastCreateMu.Unlock()
+		return
+	}
+	prevHWND := latestHWND
+	prevDone := latestDone
+	toastMu.Unlock()
+
+	if prevHWND != 0 {
+		toastPostMessageW.Call(prevHWND, wmClose, 0, 0)
+	}
+	if prevDone != nil {
+		select {
+		case <-prevDone:
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+
+	toastMu.Lock()
+	if gen != toastGen {
+		toastMu.Unlock()
+		toastCreateMu.Unlock()
+		return
+	}
+	toastMu.Unlock()
 
 	var hInstance windows.Handle
 	_ = windows.GetModuleHandleEx(0, nil, &hInstance)
@@ -267,8 +406,10 @@ func runToastWindow(title, body string, isError bool, onClick func()) {
 
 	var work toastRect
 	toastSysParamInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&work)), 0)
-	x := work.Right - toastWidth - 18
-	y := work.Bottom - toastHeight - 18
+	dpi := queryToastDPI(work)
+	metrics := computeToastMetrics(dpi)
+	x := work.Right - metrics.width - metrics.margin
+	y := work.Bottom - metrics.height - metrics.margin
 
 	animate := winutil.AnimationsEnabled()
 	fadeIn := 420 * time.Millisecond
@@ -288,6 +429,7 @@ func runToastWindow(title, body string, isError bool, onClick func()) {
 		titleUTF16:  windows.StringToUTF16(title),
 		bodyUTF16:   windows.StringToUTF16(body),
 		accentColor: accentColor,
+		metrics:     metrics,
 		startTime:   time.Now(),
 		fadeIn:      fadeIn,
 		hold:        hold,
@@ -302,32 +444,69 @@ func runToastWindow(title, body string, isError bool, onClick func()) {
 		wsPopup,
 		uintptr(x),
 		uintptr(y),
-		uintptr(toastWidth),
-		uintptr(toastHeight),
+		uintptr(metrics.width),
+		uintptr(metrics.height),
 		0,
 		0,
 		uintptr(hInstance),
 		0,
 	)
 	if hwnd == 0 {
+		toastCreateMu.Unlock()
 		return
 	}
 
+	doneCh := make(chan struct{})
 	toastMu.Lock()
 	activeToastMap[hwnd] = st
 	latestHWND = hwnd
+	latestDone = doneCh
+	staleAfterCreate := gen != toastGen
 	toastMu.Unlock()
+	toastCreateMu.Unlock()
+
 	defer func() {
 		toastMu.Lock()
 		delete(activeToastMap, hwnd)
 		if latestHWND == hwnd {
 			latestHWND = 0
+			latestDone = nil
 		}
 		toastMu.Unlock()
+		close(doneCh)
 	}()
 
+	if staleAfterCreate {
+		toastDestroyWindow.Call(hwnd)
+		// Drain WM_QUIT posted by wmDestroy before returning the OS thread to Go's M pool.
+		var drain toastMsg
+		for {
+			r, _, _ := toastGetMessageW.Call(uintptr(unsafe.Pointer(&drain)), 0, 0, 0)
+			if int32(r) <= 0 {
+				break
+			}
+			toastTranslateMessage.Call(uintptr(unsafe.Pointer(&drain)))
+			toastDispatchMessageW.Call(uintptr(unsafe.Pointer(&drain)))
+		}
+		return
+	}
+
 	pref := int32(dwmwcpRound)
-	toastDwmSetWinAttr.Call(hwnd, dwmwaCornerPref, uintptr(unsafe.Pointer(&pref)), unsafe.Sizeof(pref))
+	hrCorner, _, _ := toastDwmSetWinAttr.Call(hwnd, dwmwaCornerPref, uintptr(unsafe.Pointer(&pref)), unsafe.Sizeof(pref))
+	if hrCorner != 0 && metrics.cornerR > 0 {
+		// Windows 10 fallback: apply DPI-scaled rounded region when DWMWA_WINDOW_CORNER_PREFERENCE is unsupported.
+		rgn, _, _ := toastCreateRoundRectRgn.Call(
+			0, 0,
+			uintptr(metrics.width+1), uintptr(metrics.height+1),
+			uintptr(metrics.cornerR*2), uintptr(metrics.cornerR*2),
+		)
+		if rgn != 0 {
+			if ok, _, _ := toastSetWindowRgn.Call(hwnd, rgn, 1); ok == 0 {
+				toastDeleteObject.Call(rgn)
+			}
+		}
+	}
+
 	initAlpha := uintptr(0)
 	if !animate {
 		initAlpha = 245

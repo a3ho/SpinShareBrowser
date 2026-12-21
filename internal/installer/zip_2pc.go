@@ -328,18 +328,18 @@ func validateZipMembers(files []*zip.File, limits InstallLimits) (string, []vali
 			}
 		}
 
+		if isDir {
+			if !strings.EqualFold(trimmed, "AlbumArt") && !strings.EqualFold(trimmed, "AudioClips") {
+				return "", nil, 0, newErr("invalid_archive", "disallowed directory in ZIP: "+trimmed, nil)
+			}
+			continue
+		}
+
 		foldKey := strings.ToLower(trimmed)
 		if _, dup := seenFold[foldKey]; dup {
 			return "", nil, 0, newErr("invalid_archive", "case-insensitive path collision in ZIP", nil)
 		}
 		seenFold[foldKey] = struct{}{}
-
-		if isDir {
-			if trimmed != "AlbumArt" && trimmed != "AudioClips" {
-				return "", nil, 0, newErr("invalid_archive", "disallowed directory in ZIP: "+trimmed, nil)
-			}
-			continue
-		}
 
 		if f.UncompressedSize64 > uint64(limits.MaxSingleFileBytes) {
 			return "", nil, 0, newErr("archive_too_large", "ZIP member exceeds single-file limit", nil)
@@ -375,8 +375,10 @@ func validateZipMembers(files []*zip.File, limits InstallLimits) (string, []vali
 		switch {
 		case reRootSRTB.MatchString(rm.relPath):
 			out = append(out, validatedMember{info: rm.f, relPath: rm.relPath, isSRTB: true})
-		case reArt.MatchString(rm.relPath), reAudio.MatchString(rm.relPath):
-			out = append(out, validatedMember{info: rm.f, relPath: rm.relPath, isSRTB: false})
+		case reArt.MatchString(rm.relPath):
+			out = append(out, validatedMember{info: rm.f, relPath: "AlbumArt/" + path.Base(rm.relPath), isSRTB: false})
+		case reAudio.MatchString(rm.relPath):
+			out = append(out, validatedMember{info: rm.f, relPath: "AudioClips/" + path.Base(rm.relPath), isSRTB: false})
 		default:
 			return "", nil, 0, newErr("invalid_archive", "unexpected ZIP member: "+rm.relPath, nil)
 		}
@@ -487,7 +489,8 @@ func RecoverInstallation(targetDir string) error {
 	}()
 	for _, tf := range tx.Files {
 		sub := path.Dir(tf.Target)
-		if sub == "." || pinnedSubs[sub] != nil {
+		subKey := strings.ToLower(sub)
+		if sub == "." || pinnedSubs[subKey] != nil {
 			continue
 		}
 		fullSub := filepath.Join(targetDir, filepath.FromSlash(sub))
@@ -499,7 +502,7 @@ func RecoverInstallation(targetDir string) error {
 			if err != nil {
 				return newErr("installation_recovery_required", err.Error(), err)
 			}
-			pinnedSubs[sub] = sg
+			pinnedSubs[subKey] = sg
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return newErr("installation_recovery_required", err.Error(), err)
 		}
@@ -670,11 +673,11 @@ func validateTransaction(tx InstallTransaction) error {
 		if !reStageTemp.MatchString(tf.Temp) {
 			return errors.New("invalid staged temp path in transaction")
 		}
-		if path.Dir(tf.Temp) != path.Dir(tf.Target) {
+		if !strings.EqualFold(path.Dir(tf.Temp), path.Dir(tf.Target)) {
 			return errors.New("staged temp must share target parent directory")
 		}
 		if tf.Backup != nil {
-			if !reRollbackTemp.MatchString(*tf.Backup) || path.Dir(*tf.Backup) != path.Dir(tf.Target) {
+			if !reRollbackTemp.MatchString(*tf.Backup) || !strings.EqualFold(path.Dir(*tf.Backup), path.Dir(tf.Target)) {
 				return errors.New("invalid rollback backup path in transaction")
 			}
 		}

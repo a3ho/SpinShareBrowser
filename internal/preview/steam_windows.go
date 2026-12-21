@@ -3,24 +3,32 @@
 package preview
 
 import (
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/a3ho/SpinShareBrowser/internal/fsguard"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
 const (
-	steamAppID      = "1058830"
-	maxVDFBytes     = 256 * 1024
+	steamAppID                = "1058830"
+	maxVDFBytes               = 256 * 1024
+	fileAttributeReparsePoint = 0x00000400
+	fileAttributeDirectory    = 0x00000010
+	fileFlagOpenReparsePoint  = 0x00200000
 )
 
 var (
-	reVDFPath       = regexp.MustCompile(`(?i)"path"\s*"((?:\\.|[^"\\])*)"`)
-	reACFAppID      = regexp.MustCompile(`(?i)"appid"\s*"([^"]*)"`)
-	reACFInstallDir = regexp.MustCompile(`(?i)"installdir"\s*"([^"]*)"`)
+	reVDFPath        = regexp.MustCompile(`(?i)"path"\s*"((?:\\.|[^"\\])*)"`)
+	reVDFLegacyEntry = regexp.MustCompile(`(?m)^\s*"\d+"\s+"((?:\\.|[^"\\])*)"`)
+	reACFAppID       = regexp.MustCompile(`(?i)"appid"\s*"([^"]*)"`)
+	reACFInstallDir  = regexp.MustCompile(`(?i)"installdir"\s*"([^"]*)"`)
 )
 
 // DiscoverGameRoots locates valid Steam installations of Spin Rhythm XD (AppID 1058830)
@@ -56,9 +64,14 @@ func DiscoverGameRoots(targetDir string) []string {
 
 	for _, sd := range steamDirs {
 		addLib(sd)
-		vdfPath := filepath.Join(sd, "steamapps", "libraryfolders.vdf")
-		for _, lib := range parseLibraryFoldersVDF(vdfPath) {
-			addLib(lib)
+		for _, vdfRel := range []string{
+			filepath.Join("config", "libraryfolders.vdf"),
+			filepath.Join("steamapps", "libraryfolders.vdf"),
+		} {
+			vdfPath := filepath.Join(sd, vdfRel)
+			for _, lib := range parseLibraryFoldersVDF(vdfPath) {
+				addLib(lib)
+			}
 		}
 	}
 
@@ -116,25 +129,109 @@ func discoverSteamRoots() []string {
 	return roots
 }
 
+// readSharedSteamFile reads a Steam VDF/ACF file read-only without following reparse points,
+// permitting shared access (FILE_SHARE_READ|WRITE|DELETE) while Steam is running and allowing
+// hard links (Steam hard-links config\libraryfolders.vdf and steamapps\libraryfolders.vdf).
+func readSharedSteamFile(path string, maxBytes int64) ([]byte, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(
+		p,
+		windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		fileFlagOpenReparsePoint,
+		0,
+	)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+			return nil, os.ErrNotExist
+		}
+		return nil, err
+	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		_ = windows.CloseHandle(h)
+		return nil, err
+	}
+	if (info.FileAttributes & fileAttributeReparsePoint) != 0 {
+		_ = windows.CloseHandle(h)
+		return nil, fmt.Errorf("%w: %s", fsguard.ErrReparsePoint, path)
+	}
+	if (info.FileAttributes & fileAttributeDirectory) != 0 {
+		_ = windows.CloseHandle(h)
+		return nil, fmt.Errorf("%w: %s is a directory", fsguard.ErrUnsafePath, path)
+	}
+	size := (int64(info.FileSizeHigh) << 32) | int64(info.FileSizeLow)
+	if size > maxBytes {
+		_ = windows.CloseHandle(h)
+		return nil, fmt.Errorf("%w: file exceeds %d bytes", fsguard.ErrUnsafePath, maxBytes)
+	}
+	f := os.NewFile(uintptr(h), path)
+	if f == nil {
+		_ = windows.CloseHandle(h)
+		return nil, errors.New("os.NewFile failed")
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%w: file exceeds %d bytes", fsguard.ErrUnsafePath, maxBytes)
+	}
+	return data, nil
+}
+
+func isWindowsDrivePath(s string) bool {
+	if len(s) < 3 {
+		return false
+	}
+	c := s[0]
+	isAlpha := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+	return isAlpha && s[1] == ':' && (s[2] == '\\' || s[2] == '/')
+}
+
+func unescapeVDFValue(v string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(v, `\\`, `\`), `\"`, `"`)
+}
+
 func parseLibraryFoldersVDF(path string) []string {
-	raw, err := fsguard.ReadSafeRegularFile(path, maxVDFBytes)
+	raw, err := readSharedSteamFile(path, maxVDFBytes)
 	if err != nil {
 		return nil
 	}
 	text := strings.TrimPrefix(string(raw), "\xef\xbb\xbf")
-	matches := reVDFPath.FindAllStringSubmatch(text, -1)
-	out := make([]string, 0, len(matches))
-	for _, m := range matches {
-		unescaped := strings.ReplaceAll(strings.ReplaceAll(m[1], `\\`, `\`), `\"`, `"`)
-		if unescaped != "" {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(rawVal string) {
+		unescaped := strings.TrimSpace(unescapeVDFValue(rawVal))
+		if unescaped == "" {
+			return
+		}
+		key := strings.ToLower(filepath.Clean(unescaped))
+		if !seen[key] {
+			seen[key] = true
 			out = append(out, unescaped)
+		}
+	}
+	for _, m := range reVDFPath.FindAllStringSubmatch(text, -1) {
+		add(m[1])
+	}
+	for _, m := range reVDFLegacyEntry.FindAllStringSubmatch(text, -1) {
+		candidate := strings.TrimSpace(unescapeVDFValue(m[1]))
+		if isWindowsDrivePath(candidate) {
+			add(m[1])
 		}
 	}
 	return out
 }
 
 func parseAppManifestACF(path string) (string, bool) {
-	raw, err := fsguard.ReadSafeRegularFile(path, maxVDFBytes)
+	raw, err := readSharedSteamFile(path, maxVDFBytes)
 	if err != nil {
 		return "", false
 	}

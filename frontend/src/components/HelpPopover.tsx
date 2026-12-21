@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { IconHelp } from '../lib/icons';
 import styles from './HelpPopover.module.css';
@@ -18,30 +18,57 @@ export const HelpPopover: React.FC<HelpPopoverProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const closeTimer = useRef<number | null>(null);
+  const openedByHoverRef = useRef(false);
 
-  const scheduleOpen = () => {
+  const clearTimer = () => {
     if (closeTimer.current !== null) {
       window.clearTimeout(closeTimer.current);
       closeTimer.current = null;
+    }
+  };
+
+  useEffect(() => clearTimer, []);
+
+  const scheduleOpen = (fromHover = false) => {
+    clearTimer();
+    if (fromHover && !open) {
+      openedByHoverRef.current = true;
     }
     setOpen(true);
   };
 
   const scheduleClose = () => {
-    if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
-    closeTimer.current = window.setTimeout(() => setOpen(false), 120);
+    clearTimer();
+    closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = null;
+      openedByHoverRef.current = false;
+      setOpen(false);
+    }, 120);
   };
 
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root
+      open={open}
+      onOpenChange={(next) => {
+        clearTimer();
+        if (!next && openedByHoverRef.current) {
+          // Clicking right after hover pins it open instead of flashing shut immediately.
+          openedByHoverRef.current = false;
+          setOpen(true);
+          return;
+        }
+        openedByHoverRef.current = false;
+        setOpen(next);
+      }}
+    >
       <Popover.Trigger asChild>
         <button
           type="button"
           className={styles.trigger}
           aria-label={ariaLabel}
-          onPointerEnter={scheduleOpen}
+          onPointerEnter={() => scheduleOpen(true)}
           onPointerLeave={scheduleClose}
-          onFocus={scheduleOpen}
+          onFocus={() => scheduleOpen(false)}
           onBlur={scheduleClose}
         >
           <IconHelp size={15} />
@@ -57,7 +84,7 @@ export const HelpPopover: React.FC<HelpPopoverProps> = ({
           onOpenAutoFocus={(e) => e.preventDefault()}
           onCloseAutoFocus={(e) => e.preventDefault()}
           onFocusOutside={(e) => e.preventDefault()}
-          onPointerEnter={scheduleOpen}
+          onPointerEnter={() => scheduleOpen(true)}
           onPointerLeave={scheduleClose}
         >
           {children}

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { formatDuration, type MessageKey } from '../i18n';
 import { DIFFICULTIES, type DifficultyIndex } from '../lib/chartModel';
 import type { DatePreset } from '../lib/filtering';
@@ -6,7 +6,7 @@ import { IconChevronDown, IconRefresh } from '../lib/icons';
 import { mapSyncErrorKey } from '../lib/upstreamErrors';
 import { useAppStore, useT } from '../stores/appStore';
 import { useCatalogStore } from '../stores/catalogStore';
-import { useFilterStore } from '../stores/filterStore';
+import { selectDiffersFromDefaults, selectIsDirty, useFilterStore } from '../stores/filterStore';
 import { ChoiceSelect, type ChoiceOption } from './ChoiceSelect';
 import { DateCalendar } from './DateCalendar';
 import { HelpPopover } from './HelpPopover';
@@ -26,21 +26,57 @@ export const FilterBar: React.FC = () => {
   const draft = useFilterStore((s) => s.draft);
   const applied = useFilterStore((s) => s.applied);
   const validationError = useFilterStore((s) => s.validationError);
+  const open = useFilterStore((s) => s.filterPanelOpen);
+  const setOpen = useFilterStore((s) => s.setFilterPanelOpen);
   const toggleDraftDifficulty = useFilterStore((s) => s.toggleDraftDifficulty);
   const setDraftMinRating = useFilterStore((s) => s.setDraftMinRating);
   const setDraftMaxRating = useFilterStore((s) => s.setDraftMaxRating);
   const setDraftDatePreset = useFilterStore((s) => s.setDraftDatePreset);
   const setDraftDateFrom = useFilterStore((s) => s.setDraftDateFrom);
   const setDraftDateTo = useFilterStore((s) => s.setDraftDateTo);
-  const isDirty = useFilterStore((s) => s.isDirty);
-  const differsFromDefaults = useFilterStore((s) => s.differsFromDefaults);
+  const dirty = useFilterStore(selectIsDirty);
+  const canReset = useFilterStore(selectDiffersFromDefaults);
   const applyFilters = useFilterStore((s) => s.applyFilters);
   const resetFilters = useFilterStore((s) => s.resetFilters);
 
-  const [open, setOpen] = useState(true);
+  const [minRatingInput, setMinRatingInput] = useState(() =>
+    Number.isFinite(draft.minRating) ? String(draft.minRating) : '',
+  );
+  const [maxRatingInput, setMaxRatingInput] = useState(() =>
+    Number.isFinite(draft.maxRating) ? String(draft.maxRating) : '',
+  );
+  const [syncCooldownLeft, setSyncCooldownLeft] = useState(0);
 
-  const dirty = isDirty();
-  const canReset = differsFromDefaults();
+  useEffect(() => {
+    if (Number.isFinite(draft.minRating)) {
+      setMinRatingInput((prev) =>
+        prev.trim() === '' || Number(prev) !== draft.minRating ? String(draft.minRating) : prev,
+      );
+    }
+  }, [draft.minRating]);
+
+  useEffect(() => {
+    if (Number.isFinite(draft.maxRating)) {
+      setMaxRatingInput((prev) =>
+        prev.trim() === '' || Number(prev) !== draft.maxRating ? String(draft.maxRating) : prev,
+      );
+    }
+  }, [draft.maxRating]);
+
+  useEffect(() => {
+    const baseSec = catalogStatus?.retryAfterSeconds ?? 0;
+    if (baseSec <= 0) {
+      setSyncCooldownLeft(0);
+      return;
+    }
+    const deadline = Date.now() + baseSec * 1000;
+    const tick = () => {
+      setSyncCooldownLeft(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [catalogStatus]);
 
   const dateOptions: ChoiceOption[] = [
     { value: 'all', label: t('filters.dateAll') },
@@ -67,7 +103,7 @@ export const FilterBar: React.FC = () => {
       showToast('success', t('sync.toastUpdated', { count: res.status.chartCount }));
     } else if (res.outcome === 'unchanged') {
       showToast('info', t('sync.toastUnchanged'));
-    } else if (res.outcome === 'cooldown') {
+    } else if (res.outcome === 'cooldown' || res.outcome === 'manual_cooldown') {
       showToast(
         'info',
         t('sync.toastCooldown', { time: formatDuration(res.status.retryAfterSeconds, locale) }),
@@ -91,7 +127,7 @@ export const FilterBar: React.FC = () => {
           className={styles.summaryBtn}
           data-filter-summary
           aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => setOpen(!open)}
         >
           <span className={`${styles.chevron} ${open ? styles.chevronOpen : ''}`}>
             <IconChevronDown size={15} />
@@ -123,8 +159,8 @@ export const FilterBar: React.FC = () => {
                 ? syncProgress.phase === 'receiving' && syncProgress.bytesReceived > 0
                   ? `${t('sync.syncing')} ${(syncProgress.bytesReceived / (1024 * 1024)).toFixed(1)} MB`
                   : t('sync.syncing')
-                : catalogStatus && catalogStatus.retryAfterSeconds > 0
-                  ? `${t('sync.manualButton')} (${formatDuration(catalogStatus.retryAfterSeconds, locale)})`
+                : syncCooldownLeft > 0
+                  ? `${t('sync.manualButton')} (${formatDuration(syncCooldownLeft, locale)})`
                   : t('sync.manualButton')}
             </span>
           </button>
@@ -183,20 +219,28 @@ export const FilterBar: React.FC = () => {
                   type="number"
                   min={0}
                   max={999}
-                  value={draft.minRating}
+                  value={minRatingInput}
                   aria-label={t('filters.ratingMin')}
                   className={`${styles.ratingInput} tabular-nums`}
-                  onChange={(e) => setDraftMinRating(Number(e.target.value))}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setMinRatingInput(val);
+                    setDraftMinRating(val.trim() === '' ? Number.NaN : Number(val));
+                  }}
                 />
                 <span className={styles.dash} aria-hidden="true">–</span>
                 <input
                   type="number"
                   min={0}
                   max={999}
-                  value={draft.maxRating}
+                  value={maxRatingInput}
                   aria-label={t('filters.ratingMax')}
                   className={`${styles.ratingInput} tabular-nums`}
-                  onChange={(e) => setDraftMaxRating(Number(e.target.value))}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setMaxRatingInput(val);
+                    setDraftMaxRating(val.trim() === '' ? Number.NaN : Number(val));
+                  }}
                 />
               </div>
             </fieldset>
@@ -256,7 +300,7 @@ export const FilterBar: React.FC = () => {
             <div className={styles.actionGroup}>
               <button
                 type="submit"
-                className={`btn-primary ${dirty ? styles.pendingApply : ''}`}
+                className={`btn-primary ${styles.applyBtn} ${dirty ? styles.pendingApply : ''}`}
                 disabled={exiting || !dirty}
                 data-testid="apply-filters-btn"
               >

@@ -20,14 +20,14 @@ go run ./packaging/build --qa
 
 ## 构建产物
 
-项目版本号由根目录唯一的 `VERSION` 文件定义（当前为 `3.0.1`）。可重复的验证构建输出到 `build/qa`（或通过 `--qa --output-dir .qa/my-build` 指定目录），不会覆盖 `dist`。不带 `--qa` 的正式构建输出到 `dist`，要求 Git 工作区干净、本地与远端均无同版本标签、且 `dist` 中不存在同版本产物。
+项目版本号由根目录唯一的 `VERSION` 文件定义（当前为 `3.0.2`）。可重复的验证构建输出到 `build/qa`（或通过 `--qa --output-dir .qa/my-build` 指定目录），不会覆盖 `dist`。不带 `--qa` 的正式构建输出到 `dist`，要求 Git 工作区干净、本地与远端均无同版本标签、且 `dist` 中不存在同版本产物。
 
 | 文件 | 内容 |
 | --- | --- |
-| `SpinShareBrowser-3.0.1-windows-x64-setup.exe` | Windows 安装包 |
-| `SpinShareBrowser-3.0.1-windows-x64-setup.exe.sha256` | 安装包 SHA-256 校验文件 |
-| `SpinShareBrowser-3.0.1-source.zip` | 确定性源码归档 |
-| `SpinShareBrowser-3.0.1-build.json` | 源码、工具链、打包工具与产物哈希清单 |
+| `SpinShareBrowser-3.0.2-windows-x64-setup.exe` | Windows 安装包 |
+| `SpinShareBrowser-3.0.2-windows-x64-setup.exe.sha256` | 安装包 SHA-256 校验文件 |
+| `SpinShareBrowser-3.0.2-source.zip` | 确定性源码归档 |
+| `SpinShareBrowser-3.0.2-build.json` | 源码、工具链、打包工具与产物哈希清单 |
 
 QA 解包程序位于 `build/qa-work/windows/SpinShareBrowser`，正式构建位于 `build/windows/SpinShareBrowser`。
 

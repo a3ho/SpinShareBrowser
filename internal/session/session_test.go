@@ -3,10 +3,13 @@ package session
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -412,5 +415,293 @@ func TestLiveSpinShareLoginHandshake(t *testing.T) {
 	_, err := store.LoginWithCredentials(ctx, "spinsharebrowser_nonexistent_probe_user_99999", "invalid-probe-password-12345", false)
 	if err != ErrInvalidCredentials {
 		t.Fatalf("expected ErrInvalidCredentials from live SpinShare /login_check, got: %v", err)
+	}
+}
+
+func TestLogoutRacePreventsResurrectionFromAutoRenewAndCookieRotation(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "State")
+	tempDir := filepath.Join(stateDir, "Temp")
+	_ = os.MkdirAll(stateDir, 0o700)
+	_, _ = fsguard.EnsureOwnerMarker(tempDir, "temp")
+
+	renewEntered := make(chan struct{})
+	renewRelease := make(chan struct{})
+	var blockRenew atomic.Bool
+	var rotateEntered = make(chan struct{})
+	var rotateRelease = make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/login" && r.Method == http.MethodGet:
+			http.SetCookie(w, &http.Cookie{Name: "PHPSESSID", Value: "pre-sid", Domain: "spinsha.re", Path: "/"})
+			_, _ = w.Write([]byte(`<html><form action="/login_check" method="post">
+				<input name="_username"><input name="_password"><input name="_csrf_token" value="tok1">
+			</form></html>`))
+		case r.URL.Path == "/login_check" && r.Method == http.MethodPost:
+			if blockRenew.Load() {
+				select {
+				case <-renewEntered:
+				default:
+					close(renewEntered)
+				}
+				select {
+				case <-renewRelease:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			http.SetCookie(w, &http.Cookie{Name: "REMEMBERME", Value: "rem-new", Domain: "spinsha.re", Path: "/", MaxAge: 86400})
+			http.SetCookie(w, &http.Cookie{Name: "PHPSESSID", Value: "sid-new", Domain: "spinsha.re", Path: "/"})
+			http.Redirect(w, r, "/", http.StatusFound)
+		case r.URL.Path == "/" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`<html><aside><a href="/user/7">Alice</a></aside></html>`))
+		case r.URL.Path == "/api/user/7":
+			_, _ = w.Write([]byte(`{"status":200,"data":{"id":7,"username":"Alice"}}`))
+		case r.URL.Path == "/slow-rotate":
+			close(rotateEntered)
+			<-rotateRelease
+			http.SetCookie(w, &http.Cookie{Name: "PHPSESSID", Value: "resurrected-sid", Domain: "spinsha.re", Path: "/"})
+			_, _ = w.Write([]byte(`<html><aside><a href="/user/7">Alice</a></aside>ok</html>`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	store := NewStore(stateDir, tempDir, StoreOptions{Origin: srv.URL})
+	if _, err := store.LoginWithCredentials(context.Background(), "alice", "pass", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: Clear() while TryAutoRenew is in flight must cancel renew and NEVER resurrect session.dat!
+	blockRenew.Store(true)
+	observedEpoch := store.renewEpoch
+	renewDone := make(chan bool, 1)
+	go func() {
+		renewDone <- store.TryAutoRenew(context.Background(), true, observedEpoch)
+	}()
+	<-renewEntered
+	if err := store.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	close(renewRelease)
+	if ok := <-renewDone; ok {
+		t.Fatal("TryAutoRenew must return false when Clear() happened mid-flight")
+	}
+	if store.Status().Connected {
+		t.Fatal("session resurrected in memory after Clear()")
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, SessionFileName)); !os.IsNotExist(err) {
+		t.Fatalf("session.dat resurrected on disk after Clear(): err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, CredentialsFileName)); !os.IsNotExist(err) {
+		t.Fatalf("credentials.dat still present after Clear(): err=%v", err)
+	}
+
+	// Case 2: Clear() while DoRequest is in flight returning Set-Cookie must NOT resurrect session.dat!
+	blockRenew.Store(false)
+	if _, err := store.LoginWithCredentials(context.Background(), "alice", "pass", true); err != nil {
+		t.Fatal(err)
+	}
+	reqDone := make(chan struct{})
+	go func() {
+		_, _, _, _ = store.DoRequest(context.Background(), http.MethodGet, "/slow-rotate", "", nil, 5*time.Second)
+		close(reqDone)
+	}()
+	<-rotateEntered
+	if err := store.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	close(rotateRelease)
+	<-reqDone
+	if store.Status().Connected {
+		t.Fatal("mergeRotatedCookies resurrected session in memory after Clear()")
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, SessionFileName)); !os.IsNotExist(err) {
+		t.Fatalf("mergeRotatedCookies resurrected session.dat on disk after Clear(): err=%v", err)
+	}
+
+	// Case 3: ClearCredentialsForWebLogin clears saved credentials.dat and memory creds.
+	if _, err := store.LoginWithCredentials(context.Background(), "alice", "pass", true); err != nil {
+		t.Fatal(err)
+	}
+	if !store.HasSavedCredentials() {
+		t.Fatal("expected saved credentials before ClearCredentialsForWebLogin")
+	}
+	if err := store.ClearCredentialsForWebLogin(); err != nil {
+		t.Fatal(err)
+	}
+	if store.HasSavedCredentials() {
+		t.Fatal("expected saved credentials cleared after ClearCredentialsForWebLogin")
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, CredentialsFileName)); !os.IsNotExist(err) {
+		t.Fatalf("expected credentials.dat removed, err=%v", err)
+	}
+}
+
+func TestCookieMergeRFC6265HasLiveAuthOnlyAndHTTPStatuses(t *testing.T) {
+	now := time.Now().Unix()
+	future := now + 86400
+	past := now - 86400
+
+	// Dot-prefixed domain deduplication + RFC 6265 MaxAge precedence over Expires.
+	existing := []Cookie{
+		{Name: "PHPSESSID", Value: "old", Domain: ".spinsha.re", Path: "/"},
+		{Name: "REMEMBERME", Value: "oldrem", Domain: ".spinsha.re", Path: "/", Expires: &future},
+	}
+	merged := mergeCookies(existing, []*http.Cookie{
+		// MaxAge > 0 MUST win over past Expires!
+		{Name: "PHPSESSID", Value: "new", Domain: "spinsha.re", Path: "/", MaxAge: 3600, Expires: time.Unix(past, 0)},
+		// MaxAge < 0 MUST delete even with future Expires!
+		{Name: "REMEMBERME", Value: "", Domain: "spinsha.re", Path: "/", MaxAge: -1, Expires: time.Unix(future, 0)},
+	})
+	if len(merged) != 1 || merged[0].Name != "PHPSESSID" || merged[0].Value != "new" || merged[0].Domain != "spinsha.re" {
+		t.Fatalf("unexpected RFC6265 merge result: %+v", merged)
+	}
+	if merged[0].Expires == nil || *merged[0].Expires <= now {
+		t.Fatalf("expected MaxAge>0 to set future expiry despite past Expires, got %+v", merged[0].Expires)
+	}
+
+	// hasLiveSession must ONLY trust REMEMBERME / PHPSESSID, ignoring cf_clearance / non-auth cookies.
+	nonAuthOnly := Data{
+		SchemaVersion: 1,
+		Identity:      Identity{UserID: 1, Username: "A", UserAgent: "UA"},
+		Cookies: []Cookie{
+			{Name: "cf_clearance", Value: "cf123", Domain: "spinsha.re", Path: "/", Expires: &future},
+			{Name: "REMEMBERME", Value: "dead", Domain: "spinsha.re", Path: "/", Expires: &past},
+		},
+	}
+	if hasLiveSession(nonAuthOnly, now) {
+		t.Fatal("hasLiveSession must reject non-auth cf_clearance when REMEMBERME is expired")
+	}
+
+	// LooksLikeLoginPage must use HTML DOM <input name="_username">, not substring in text!
+	u, _ := url.Parse("https://spinsha.re/song/123")
+	if LooksLikeLoginPage(u, []byte(`<html><body><p>Chart note: name="_username" should not match</p></body></html>`)) {
+		t.Fatal("LooksLikeLoginPage must not match literal text name=\"_username\" outside <input>")
+	}
+	if !LooksLikeLoginPage(u, []byte(`<html><body><form><input type="text" name="_username"></form></body></html>`)) {
+		t.Fatal("LooksLikeLoginPage must match real <input name=\"_username\">")
+	}
+
+	// Banned username in <input value="banned_guy"> with Invalid credentials must NOT trigger ErrAccountDisabled!
+	loginURL, _ := url.Parse("https://spinsha.re/login")
+	errCred := classifyLoginBounce(200, loginURL, []byte(`<html><form action="/login_check">
+		<div class="alert alert-danger">Invalid credentials.</div>
+		<input type="text" name="_username" value="banned_player" />
+		<input type="password" name="_password" />
+	</form></html>`))
+	if !errors.Is(errCred, ErrInvalidCredentials) {
+		t.Fatalf("expected ErrInvalidCredentials for username containing 'banned', got %v", errCred)
+	}
+	// Explicit banned message in alert container MUST trigger ErrAccountDisabled!
+	errBanned := classifyLoginBounce(200, loginURL, []byte(`<html><form action="/login_check">
+		<div class="alert alert-danger">Your account has been banned.</div>
+		<input type="text" name="_username" value="normal_user" />
+		<input type="password" name="_password" />
+	</form></html>`))
+	if !errors.Is(errBanned, ErrAccountDisabled) {
+		t.Fatalf("expected ErrAccountDisabled, got %v", errBanned)
+	}
+	// CSRF rejection must NOT return ErrInvalidCredentials (so saved credentials.dat survives!).
+	errCSRF := classifyLoginBounce(200, loginURL, []byte(`<html><form action="/login_check">
+		<div class="alert alert-danger">Invalid CSRF token.</div>
+		<input type="text" name="_username" />
+		<input type="password" name="_password" />
+	</form></html>`))
+	if errors.Is(errCSRF, ErrInvalidCredentials) || errors.Is(errCSRF, ErrAccountDisabled) {
+		t.Fatalf("CSRF error must not be classified as invalid credentials/disabled: %v", errCSRF)
+	}
+}
+
+func TestHTTP401403429502AndSecondAttemptExpireAndPreserveCredsOn429(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "State")
+	tempDir := filepath.Join(stateDir, "Temp")
+	_ = os.MkdirAll(stateDir, 0o700)
+	_, _ = fsguard.EnsureOwnerMarker(tempDir, "temp")
+
+	var loginMode atomic.Int32 // 0=ok, 1=429, 2=csrf_fail
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login":
+			if loginMode.Load() == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, _ = w.Write([]byte(`<html><form action="/login_check" method="post">
+				<input name="_username"><input name="_password"><input name="_csrf_token" value="t1">
+			</form></html>`))
+		case "/login_check":
+			if loginMode.Load() == 2 {
+				_, _ = w.Write([]byte(`<html><form action="/login_check" method="post">
+					<div class="alert">Invalid CSRF token.</div>
+					<input name="_username"><input name="_password"><input name="_csrf_token" value="t2">
+				</form></html>`))
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "REMEMBERME", Value: "r1", Domain: "spinsha.re", Path: "/", MaxAge: 86400})
+			http.Redirect(w, r, "/", http.StatusFound)
+		case "/":
+			_, _ = w.Write([]byte(`<html><aside><a href="/user/7">Alice</a></aside></html>`))
+		case "/api/user/7":
+			_, _ = w.Write([]byte(`{"status":200,"data":{"id":7,"username":"Alice"}}`))
+		case "/e401":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/e403":
+			w.WriteHeader(http.StatusForbidden)
+		case "/e429":
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "/e502":
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	store := NewStore(stateDir, tempDir, StoreOptions{Origin: srv.URL})
+	if _, err := store.LoginWithCredentials(context.Background(), "alice", "pw", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// 403 / 429 / 502 must return explicit HTTPStatusError (never silent nil!).
+	for _, tc := range []struct {
+		path string
+		code string
+	}{
+		{"/e403", "upstream_forbidden"},
+		{"/e429", "upstream_rate_limited"},
+		{"/e502", "upstream_server_error"},
+	} {
+		_, _, _, err := store.DoRequest(context.Background(), http.MethodGet, tc.path, "", nil, 5*time.Second)
+		var he *HTTPStatusError
+		if !errors.As(err, &he) || he.Code != tc.code {
+			t.Fatalf("path %s: expected HTTPStatusError(%s), got %v", tc.path, tc.code, err)
+		}
+	}
+
+	// 429 and CSRF failure during TryAutoRenew MUST NOT wipe credentials.dat!
+	loginMode.Store(1)
+	if store.TryAutoRenew(context.Background(), true, store.renewEpoch) {
+		t.Fatal("expected TryAutoRenew to fail on 429")
+	}
+	if !store.HasSavedCredentials() {
+		t.Fatal("429 on /login must NOT wipe saved credentials.dat")
+	}
+	loginMode.Store(2)
+	if store.TryAutoRenew(context.Background(), true, store.renewEpoch) {
+		t.Fatal("expected TryAutoRenew to fail on CSRF error")
+	}
+	if !store.HasSavedCredentials() {
+		t.Fatal("CSRF rejection must NOT wipe saved credentials.dat")
+	}
+
+	// HTTP 401 -> auto-renew succeeds -> 2nd attempt STILL returns 401 -> MUST call Expire()!
+	loginMode.Store(0)
+	if _, _, _, err := store.DoRequest(context.Background(), http.MethodGet, "/e401", "", nil, 5*time.Second); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("expected ErrSessionExpired on persistent 401, got %v", err)
+	}
+	if store.Status().Connected {
+		t.Fatal("expected store to expire after second-attempt ErrSessionExpired")
 	}
 }

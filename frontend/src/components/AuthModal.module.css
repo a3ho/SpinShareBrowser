@@ -4,10 +4,11 @@
     inset: var(--top) 0 0 0;
     z-index: var(--z-modal);
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: center;
-    padding: 24px 16px;
+    padding: clamp(28px, 7vh, 84px) 16px 32px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     background:
       radial-gradient(620px 280px at 50% 0%, rgba(235, 91, 161, 0.085), transparent 72%),
       var(--bg);

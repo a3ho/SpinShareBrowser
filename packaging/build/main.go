@@ -20,11 +20,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tc-hib/winres"
 	"github.com/tc-hib/winres/version"
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -332,7 +334,10 @@ func generateSyso(root, appVer, outPath string) error {
 		return fmt.Errorf("load ico: %w", err)
 	}
 	if err := rs.SetIcon(winres.ID(1), icon); err != nil {
-		return fmt.Errorf("set icon: %w", err)
+		return fmt.Errorf("set icon ID 1: %w", err)
+	}
+	if err := rs.SetIcon(winres.ID(3), icon); err != nil {
+		return fmt.Errorf("set icon ID 3: %w", err)
 	}
 
 	vi := version.Info{
@@ -775,13 +780,60 @@ func acquireBuildLock(root string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
+	for attempt := 0; attempt < 2; attempt++ {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_, _ = fmt.Fprintf(f, "%d", os.Getpid())
+			_ = f.Close()
+			return func() { _ = os.Remove(lockPath) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		if attempt == 0 && isStaleBuildLock(lockPath) {
+			_ = os.Remove(lockPath)
+			continue
+		}
 		return nil, errors.New("another build holds build/.build.lock")
 	}
-	_, _ = fmt.Fprintf(f, "%d", os.Getpid())
-	_ = f.Close()
-	return func() { _ = os.Remove(lockPath) }, nil
+	return nil, errors.New("another build holds build/.build.lock")
+}
+
+func isStaleBuildLock(lockPath string) bool {
+	raw, err := os.ReadFile(lockPath)
+	if err != nil {
+		return false
+	}
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		// Brief grace period in case the lock creator just created the file and hasn't flushed PID yet.
+		time.Sleep(50 * time.Millisecond)
+		raw, err = os.ReadFile(lockPath)
+		if err != nil {
+			return false
+		}
+		text = strings.TrimSpace(string(raw))
+	}
+	pid, err := strconv.Atoi(text)
+	if err != nil || pid <= 0 {
+		return true
+	}
+	return !isProcessAlive(uint32(pid))
+}
+
+func isProcessAlive(pid uint32) bool {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		// Access denied means the process exists under a higher/different privilege level.
+		return errors.Is(err, windows.ERROR_ACCESS_DENIED)
+	}
+	defer windows.CloseHandle(h)
+	var code uint32
+	if err := windows.GetExitCodeProcess(h, &code); err != nil {
+		return true
+	}
+	const stillActive = 259
+	return code == stillActive
 }
 
 func findRepoRoot() (string, error) {

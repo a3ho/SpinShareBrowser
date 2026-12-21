@@ -13,6 +13,7 @@ export const en = {
   'window.maximize': 'Maximize window',
   'window.restore': 'Restore window',
   'window.close': 'Close window',
+  'dialog.close': 'Close dialog',
 
   // Topbar & Account
   'nav.settings': 'Settings',
@@ -33,6 +34,7 @@ export const en = {
   'account.notSignedInError': 'Please sign in to SpinShare first',
   'account.autoRenewOn': 'Auto-renew enabled',
   'account.sessionOnly': '7-day session only',
+  'account.errSignOutFailed': 'Could not sign out. Please try again',
 
   // Sign-in Onboarding & Modal
   'auth.onboardingTitle': 'Sign in to SpinShare',
@@ -307,6 +309,7 @@ export const en = {
   'playlists.createButton': 'Create playlist',
   'playlists.creating': 'Creating…',
   'playlists.empty': 'No playlists yet',
+  'playlists.loading': 'Loading playlists…',
   'playlists.songCount': '{count} songs',
   'playlists.view': 'View',
   'playlists.syncToGame': 'Sync to game',
@@ -319,6 +322,7 @@ export const en = {
   'playlists.syncDLCNote': '{count} charts require DLC',
   'playlists.syncStart': 'Start sync',
   'playlists.syncStop': 'Stop sync',
+  'playlists.stopping': 'Stopping after current chart…',
   'playlists.syncProgress': 'Installing {done} of {total}…',
   'playlists.syncDone': 'Sync complete ({installed} installed, {failed} failed)',
   'playlists.errActionFailed': 'Could not update playlists. Please try again later',
@@ -361,6 +365,8 @@ export const en = {
   'upload.tags': 'Tags (comma-separated)',
   'upload.dlc': 'Required DLC',
   'upload.publication': 'Visibility',
+  'upload.optNone': 'None',
+  'upload.optPublic': 'Public',
   'upload.explicit': 'Mark content as explicit',
   'upload.submit': 'Upload chart',
   'upload.uploading': 'Uploading…',
@@ -404,6 +410,7 @@ export const en = {
   'dock.more': '+{count} more',
 
   // Footer
+  'footer.linksAria': 'SpinShare links',
   'footer.website': 'SpinShare Website',
   'footer.client': 'Official Client',
   'footer.community': 'Community Discord',

@@ -36,16 +36,19 @@ const (
 	pollTimerID    = 1
 	pollIntervalMS = 2000
 
-	wmDestroy   = 0x0002
-	wmSize      = 0x0005
-	wmClose     = 0x0010
-	wmGetMinMax = 0x0024
-	wmTimer     = 0x0113
-	wmAppDone   = 0x8000 + 101
+	wmDestroy    = 0x0002
+	wmSize       = 0x0005
+	wmClose      = 0x0010
+	wmGetMinMax  = 0x0024
+	wmTimer      = 0x0113
+	wmDPIChanged = 0x02E0
+	wmAppDone    = 0x8000 + 101
 
 	wsOverlappedWindow = 0x00CF0000
 	cwUseDefault       = 0x80000000
 	swShow             = 5
+	swpNoZOrder        = 0x0004
+	swpNoActivate      = 0x0010
 	dwmwaUseDarkMode   = 20
 )
 
@@ -65,9 +68,11 @@ var (
 	procGetMessageW      = user32.NewProc("GetMessageW")
 	procTranslateMessage = user32.NewProc("TranslateMessage")
 	procDispatchMessageW = user32.NewProc("DispatchMessageW")
-	procSetTimer         = user32.NewProc("SetTimer")
-	procKillTimer        = user32.NewProc("KillTimer")
+	procSetTimer                 = user32.NewProc("SetTimer")
+	procKillTimer                = user32.NewProc("KillTimer")
+	procSetWindowPos             = user32.NewProc("SetWindowPos")
 	procCreateSolidBrush         = gdi32.NewProc("CreateSolidBrush")
+	procDeleteObject             = gdi32.NewProc("DeleteObject")
 	procDwmSetWinAttr            = dwmapi.NewProc("DwmSetWindowAttribute")
 	procCoTaskMemFree            = ole32.NewProc("CoTaskMemFree")
 	procSetProcessDpiAwareness   = user32.NewProc("SetProcessDpiAwarenessContext")
@@ -402,6 +407,29 @@ func getCurrentSourceURL(wv2 *edge.ICoreWebView2_2) string {
 	return windows.UTF16PtrToString(srcPtr)
 }
 
+// callControllerClose invokes ICoreWebView2Controller::Close() via COM vtable slot 24
+// so msedgewebview2.exe immediately releases its UserDataFolder locks before profile removal.
+func callControllerClose(ctrl *edge.ICoreWebView2Controller) {
+	if ctrl == nil {
+		return
+	}
+	const slotControllerClose = 24
+	rawCtrl := (*comRawObject)(unsafe.Pointer(ctrl))
+	if rawCtrl.vtbl[slotControllerClose] != 0 {
+		_, _, _ = syscall.SyscallN(rawCtrl.vtbl[slotControllerClose], uintptr(unsafe.Pointer(ctrl)))
+	}
+}
+
+func releaseCOMObject(ptr unsafe.Pointer) {
+	if ptr == nil {
+		return
+	}
+	raw := (*comRawObject)(ptr)
+	if raw.vtbl[2] != 0 {
+		_, _, _ = syscall.SyscallN(raw.vtbl[2], uintptr(ptr))
+	}
+}
+
 type wndClassExW struct {
 	Size       uint32
 	Style      uint32
@@ -486,6 +514,11 @@ func Run(stateDir, language string) int {
 	titlePtr, _ := windows.UTF16PtrFromString(winTitle)
 
 	bgBrush, _, _ := procCreateSolidBrush.Call(0x00141110) // #101114 in BGR
+	defer func() {
+		if bgBrush != 0 {
+			procDeleteObject.Call(bgBrush)
+		}
+	}()
 
 	// Compute DPI-scaled, centered geometry (960x700 logical px, clamped to 86% of work area).
 	dpi := int32(96)
@@ -521,18 +554,54 @@ func Run(stateDir, language string) int {
 	}
 
 	var (
-		chromium   *edge.Chromium
-		wv2        *edge.ICoreWebView2_2
-		keepAlive  []any
-		mu         sync.Mutex
-		capturing  bool
-		exitCode   = ExitCancelled
-		startTime  = time.Now()
-		hwndGlobal uintptr
+		chromium      *edge.Chromium
+		wv2           *edge.ICoreWebView2_2
+		keepAlive     []any
+		mu            sync.Mutex
+		saveMu        sync.Mutex
+		capturing     bool
+		closedByUser  bool
+		webviewClosed bool
+		exitCode      = ExitCancelled
+		startTime     = time.Now()
+		hwndGlobal    uintptr
 	)
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+
+	// closeWebView must run on the UI/STA thread BEFORE DestroyWindow so WebView2
+	// flushes DeleteAllCookies, executes ICoreWebView2Controller::Close(), and releases
+	// COM references — letting msedgewebview2.exe release ephemeralProfile immediately.
+	closeWebView := func() {
+		if webviewClosed || chromium == nil {
+			return
+		}
+		webviewClosed = true
+		chromium.ShuttingDown()
+		if cm, err := chromium.GetCookieManager(); err == nil && cm != nil {
+			_ = cm.DeleteAllCookies()
+			cm.Release()
+		}
+		if wv2 != nil {
+			wv2.Release()
+			wv2 = nil
+		}
+		if ctrl := chromium.GetController(); ctrl != nil {
+			callControllerClose(ctrl)
+			ctrl.Release()
+		}
+		if env := chromium.Environment(); env != nil {
+			releaseCOMObject(unsafe.Pointer(env))
+		}
+	}
 
 	finishWith := func(code int) {
 		mu.Lock()
+		if closedByUser {
+			mu.Unlock()
+			return
+		}
 		exitCode = code
 		mu.Unlock()
 		if hwndGlobal != 0 {
@@ -542,7 +611,7 @@ func Run(stateDir, language string) int {
 
 	probeSession := func() {
 		mu.Lock()
-		if capturing {
+		if capturing || closedByUser {
 			mu.Unlock()
 			return
 		}
@@ -553,7 +622,7 @@ func Run(stateDir, language string) int {
 		}
 		mu.Unlock()
 
-		if wv2 == nil || chromium == nil {
+		if wv2 == nil || chromium == nil || webviewClosed {
 			return
 		}
 		src := getCurrentSourceURL(wv2)
@@ -573,7 +642,30 @@ func Run(stateDir, language string) int {
 	wndProc := windows.NewCallback(func(hwnd uintptr, msg uint32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 		switch msg {
 		case wmSize:
-			if chromium != nil {
+			if chromium != nil && !webviewClosed {
+				chromium.Resize()
+			}
+			return 0
+		case wmDPIChanged:
+			newDPI := int32(wParam & 0xFFFF)
+			if newDPI >= 96 && newDPI <= 480 {
+				dpi = newDPI
+				minW = scale(520)
+				minH = scale(580)
+			}
+			if lParam != nil {
+				suggested := (*winRect)(lParam)
+				_, _, _ = procSetWindowPos.Call(
+					hwnd,
+					0,
+					uintptr(suggested.Left),
+					uintptr(suggested.Top),
+					uintptr(suggested.Right-suggested.Left),
+					uintptr(suggested.Bottom-suggested.Top),
+					swpNoZOrder|swpNoActivate,
+				)
+			}
+			if chromium != nil && !webviewClosed {
 				chromium.Resize()
 			}
 			return 0
@@ -591,10 +683,19 @@ func Run(stateDir, language string) int {
 			return 0
 		case wmAppDone:
 			procKillTimer.Call(hwnd, pollTimerID)
+			closeWebView()
 			procDestroyWindow.Call(hwnd)
 			return 0
 		case wmClose:
+			saveMu.Lock()
+			mu.Lock()
+			closedByUser = true
+			exitCode = ExitCancelled
+			mu.Unlock()
+			cancelRun()
+			saveMu.Unlock()
 			procKillTimer.Call(hwnd, pollTimerID)
+			closeWebView()
 			procDestroyWindow.Call(hwnd)
 			return 0
 		case wmDestroy:
@@ -727,9 +828,20 @@ func Run(stateDir, language string) int {
 				ua = version.UserAgent()
 			}
 			go func() {
-				username, err := fetchUsername(payload.UserID, ua, captured)
+				username, err := fetchUsername(runCtx, payload.UserID, ua, captured)
 				if err != nil || username == "" {
+					if runCtx.Err() != nil {
+						return
+					}
 					finishWith(ExitError)
+					return
+				}
+				saveMu.Lock()
+				mu.Lock()
+				aborted := closedByUser || runCtx.Err() != nil
+				mu.Unlock()
+				if aborted {
+					saveMu.Unlock()
 					return
 				}
 				saveErr := sessStore.Save(session.Data{
@@ -742,6 +854,7 @@ func Run(stateDir, language string) int {
 					},
 					Cookies: captured,
 				})
+				saveMu.Unlock()
 				if saveErr != nil {
 					finishWith(ExitError)
 					return
@@ -768,6 +881,7 @@ func Run(stateDir, language string) int {
 	if ctrl := chromium.GetController(); ctrl != nil {
 		if coreWV, err := ctrl.GetCoreWebView2(); err == nil && coreWV != nil {
 			wv2, _ = coreWV.QueryInterface2()
+			coreWV.Release()
 		}
 	}
 	_ = chromium.PutIsPasswordAutosaveEnabled(false)
@@ -788,12 +902,8 @@ func Run(stateDir, language string) int {
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
 	}
 
-	// Best-effort clear any cookies before tearing down profile dir.
-	if cm, err := chromium.GetCookieManager(); err == nil && cm != nil {
-		_ = cm.DeleteAllCookies()
-		cm.Release()
-	}
-	chromium.ShuttingDown()
+	// Ensure WebView2 is torn down even if the message loop exited abnormally.
+	closeWebView()
 	runtime.KeepAlive(keepAlive)
 
 	mu.Lock()
@@ -802,8 +912,8 @@ func Run(stateDir, language string) int {
 	return code
 }
 
-func fetchUsername(userID int64, ua string, cookies []session.Cookie) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func fetchUsername(parentCtx context.Context, userID int64, ua string, cookies []session.Cookie) (string, error) {
+	ctx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://spinsha.re/api/user/%d", userID), nil)
 	if err != nil {

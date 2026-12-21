@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { getBridge } from '../lib/bridge';
 import {
@@ -64,21 +64,27 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
   const [profile, setProfile] = useState<UserProfileData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  const [profileRetryNonce, setProfileRetryNonce] = useState(0);
   const [tab, setTab] = useState<'charts' | 'playlists' | 'reviews' | 'spinplays'>('charts');
 
-  const [charts, setCharts] = useState<ChartItem[]>([]);
+  const [rawCharts, setRawCharts] = useState<ChartItem[]>([]);
   const [playlists, setPlaylists] = useState<ProfilePlaylist[]>([]);
   const [reviews, setReviews] = useState<ProfileReview[]>([]);
   const [spinplays, setSpinplays] = useState<ProfileSpinPlay[]>([]);
   const [tabLoading, setTabLoading] = useState(false);
   const [tabError, setTabError] = useState(false);
   const [tabRetryNonce, setTabRetryNonce] = useState(0);
+  const [viewingPlaylistId, setViewingPlaylistId] = useState<number | null>(null);
+
+  const charts = useMemo(
+    () => rawCharts.map((c) => byId[c.id] ?? c),
+    [rawCharts, byId],
+  );
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(false);
-    setTab('charts');
     void getBridge()
       .getUser(userId)
       .then((raw) => {
@@ -96,7 +102,7 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
     return () => {
       cancelled = true;
     };
-  }, [userId]);
+  }, [userId, profileRetryNonce]);
 
   useEffect(() => {
     let cancelled = false;
@@ -114,15 +120,10 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
         if (tab === 'charts') {
           const resolved: ChartItem[] = [];
           for (const item of list) {
-            const existing = byId[Number(item?.id)];
-            if (existing) {
-              resolved.push(existing);
-            } else {
-              const p = parseRawChart(item as Record<string, unknown>);
-              if (p) resolved.push(p);
-            }
+            const p = parseRawChart(item as Record<string, unknown>);
+            if (p) resolved.push(p);
           }
-          setCharts(resolved);
+          setRawCharts(resolved);
         } else if (tab === 'playlists') {
           setPlaylists(list as ProfilePlaylist[]);
         } else if (tab === 'reviews') {
@@ -141,7 +142,7 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
     return () => {
       cancelled = true;
     };
-  }, [userId, tab, byId, tabRetryNonce]);
+  }, [userId, tab, tabRetryNonce]);
 
   const hue = (userId * 137) % 360;
   const isMe = session.connected && session.userId === userId;
@@ -195,7 +196,18 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
       </div>
 
       {loading && <p className={styles.stateMsg}>{t('profile.loading')}</p>}
-      {error && <p className={styles.errorMsg}>{t('profile.error')}</p>}
+      {error && (
+        <div className={styles.errorStateBox}>
+          <p className={styles.errorMsg}>{t('profile.error')}</p>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setProfileRetryNonce((n) => n + 1)}
+          >
+            {t('profile.retry')}
+          </button>
+        </div>
+      )}
 
       {!loading && !error && (
         <Tabs.Root
@@ -269,12 +281,22 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
                             <button
                               type="button"
                               className="btn-secondary"
+                              disabled={viewingPlaylistId !== null}
                               onClick={async () => {
-                                const det = await loadPlaylistDetail(pl.id, true);
-                                if (det) openChartOverlay(pl.title, det.songIds);
+                                setViewingPlaylistId(pl.id);
+                                try {
+                                  const det = await loadPlaylistDetail(pl.id, true);
+                                  if (det) {
+                                    openChartOverlay(pl.title, det.songIds);
+                                  } else {
+                                    useCatalogStore.getState().showToast('error', t('playlists.errActionFailed'));
+                                  }
+                                } finally {
+                                  setViewingPlaylistId(null);
+                                }
                               }}
                             >
-                              {t('playlists.view')}
+                              {viewingPlaylistId === pl.id ? t('playlists.loading') : t('playlists.view')}
                             </button>
                             <button
                               type="button"
@@ -296,11 +318,14 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
                   <p className={styles.stateMsg}>{t('profile.empty')}</p>
                 ) : (
                   <div className={styles.rowList}>
-                    {reviews.map((rev) => (
+                    {reviews.map((rev) => {
+                      const hasSongId = Boolean(rev.song?.id);
+                      return (
                       <button
                         key={rev.id}
                         type="button"
                         className={styles.reviewRowBtn}
+                        disabled={!hasSongId}
                         onClick={() => {
                           if (rev.song?.id) {
                             openChartOverlay(rev.song.title || `#${rev.song.id}`, [rev.song.id]);
@@ -324,7 +349,8 @@ export const UserProfileView: React.FC<{ userId: number }> = ({ userId }) => {
                           <p className={styles.rowMeta}>{t('reviews.ratingOnly')}</p>
                         )}
                       </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </Tabs.Content>

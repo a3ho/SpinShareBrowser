@@ -1,37 +1,124 @@
 package installer
 
 import (
-	"crypto/md5"
 	"crypto/subtle"
-	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/a3ho/SpinShareBrowser/internal/fsguard"
+	"golang.org/x/sys/windows"
 )
 
-// readSRTBHash reads a safe regular UTF-8 .srtb file (<= 32 MiB) and returns its lowercase MD5 hex.
+type srtbStatKey struct {
+	Dev     uint64
+	Ino     uint64
+	Size    int64
+	MtimeNS int64
+}
+
+type srtbHashCache struct {
+	mu      sync.RWMutex
+	entries map[srtbStatKey]string
+	maxSize int
+	hits    uint64
+	misses  uint64
+}
+
+func newSRTBHashCache(maxSize int) *srtbHashCache {
+	if maxSize <= 0 {
+		maxSize = IndexMaxEntries * 2
+	}
+	return &srtbHashCache{
+		entries: make(map[srtbStatKey]string),
+		maxSize: maxSize,
+	}
+}
+
+func (c *srtbHashCache) get(k srtbStatKey) (string, bool) {
+	c.mu.RLock()
+	h, ok := c.entries[k]
+	c.mu.RUnlock()
+	if ok {
+		c.mu.Lock()
+		c.hits++
+		c.mu.Unlock()
+	}
+	return h, ok
+}
+
+func (c *srtbHashCache) set(k srtbStatKey, hash string) {
+	c.mu.Lock()
+	c.misses++
+	if len(c.entries) >= c.maxSize {
+		// Evict cache cleanly to stay bounded under long-running sessions.
+		c.entries = make(map[srtbStatKey]string, c.maxSize/2)
+	}
+	c.entries[k] = hash
+	c.mu.Unlock()
+}
+
+// readSRTBHash streams a safe regular .srtb file (<= 32 MiB) directly from disk
+// without caching and returns its lowercase MD5 hex (matching SpinShare's md5_file).
 func readSRTBHash(path string) (string, error) {
-	data, err := fsguard.ReadSafeRegularFile(path, MaxChartSRTBBytes)
+	h, _, err := fsguard.StreamSafeRegularFileMD5(path, MaxChartSRTBBytes)
+	return h, err
+}
+
+// readSRTBHashCached resolves the MD5 of path using an optional (dev, ino, size, mtime_ns)
+// metadata cache, falling back to streaming disk reads on cache misses.
+func readSRTBHashCached(path string, cache *srtbHashCache) (string, int64, error) {
+	st, err := fsguard.StatNoFollow(path)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	if !utf8.Valid(data) {
-		return "", newErr("invalid_srtb", "SRTB file is not valid UTF-8", nil)
+	if st.IsReparse {
+		return "", 0, fmt.Errorf("%w: %s", fsguard.ErrReparsePoint, path)
 	}
-	sum := md5.Sum(data)
-	return hex.EncodeToString(sum[:]), nil
+	if st.IsDir {
+		return "", 0, fmt.Errorf("%w: %s is a directory", fsguard.ErrUnsafePath, path)
+	}
+	if st.Nlink != 1 {
+		return "", 0, fmt.Errorf("%w: %s (links=%d)", fsguard.ErrHardLink, path, st.Nlink)
+	}
+	if st.Size > MaxChartSRTBBytes {
+		return "", 0, fmt.Errorf("%w: file exceeds %d bytes", fsguard.ErrUnsafePath, MaxChartSRTBBytes)
+	}
+	key := srtbStatKey{Dev: st.Dev, Ino: st.Ino, Size: st.Size, MtimeNS: st.MtimeNS}
+	if cache != nil {
+		if h, ok := cache.get(key); ok {
+			return h, st.Size, nil
+		}
+	}
+	h, readStat, err := fsguard.StreamSafeRegularFileMD5(path, MaxChartSRTBBytes)
+	if err != nil {
+		return "", 0, err
+	}
+	if cache != nil {
+		cache.set(srtbStatKey{Dev: readStat.Dev, Ino: readStat.Ino, Size: readStat.Size, MtimeNS: readStat.MtimeNS}, h)
+	}
+	return h, readStat.Size, nil
 }
 
 // CheckCharts inspects 1..30 requested charts against targetDir after ensuring recovery.
 // activeSongIDs contains currently installing song IDs which report PresenceMissing until finished.
 func CheckCharts(targetDir string, reqs []ChartCheckRequest, activeSongIDs map[int64]bool) ([]ChartCheckResult, error) {
+	return CheckChartsWithRecovery(targetDir, reqs, activeSongIDs, true)
+}
+
+// CheckChartsWithRecovery inspects 1..30 requested charts against targetDir, optionally
+// running 2PC crash recovery when allowRecovery is true (skipped while installs are active).
+func CheckChartsWithRecovery(targetDir string, reqs []ChartCheckRequest, activeSongIDs map[int64]bool, allowRecovery bool) ([]ChartCheckResult, error) {
+	return checkCharts(targetDir, reqs, activeSongIDs, allowRecovery, nil)
+}
+
+func checkCharts(targetDir string, reqs []ChartCheckRequest, activeSongIDs map[int64]bool, allowRecovery bool, cache *srtbHashCache) ([]ChartCheckResult, error) {
 	if len(reqs) == 0 || len(reqs) > 30 {
 		return nil, newErr("invalid_request", "charts list must contain 1 to 30 entries", nil)
 	}
@@ -42,9 +129,11 @@ func CheckCharts(targetDir string, reqs []ChartCheckRequest, activeSongIDs map[i
 	if err := fsguard.ValidateDirectory(cleanTarget); err != nil {
 		return nil, newErr("invalid_directory", err.Error(), err)
 	}
-	if _, err := os.Stat(cleanTarget); err == nil {
-		if err := RecoverInstallation(cleanTarget); err != nil {
-			return nil, err
+	if allowRecovery {
+		if _, err := os.Stat(cleanTarget); err == nil {
+			if err := RecoverInstallation(cleanTarget); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -65,14 +154,14 @@ func CheckCharts(targetDir string, reqs []ChartCheckRequest, activeSongIDs map[i
 		}
 		ref := strings.ToLower(r.FileReference)
 		srtbPath := filepath.Join(cleanTarget, ref+".srtb")
-		localHash, err := readSRTBHash(srtbPath)
+		localHash, _, err := readSRTBHashCached(srtbPath, cache)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				out = append(out, ChartCheckResult{SongID: r.SongID, Installed: PresenceMissing})
 				continue
 			}
 			// Never disguise read/permission/lock errors as "not installed"!
-			if errors.Is(err, fsguard.ErrReparsePoint) || errors.Is(err, fsguard.ErrHardLink) || ErrorCode(err) == "invalid_srtb" {
+			if errors.Is(err, fsguard.ErrReparsePoint) || errors.Is(err, fsguard.ErrHardLink) || errors.Is(err, fsguard.ErrUnsafePath) {
 				out = append(out, ChartCheckResult{SongID: r.SongID, Installed: PresenceMissing})
 				continue
 			}
@@ -90,8 +179,12 @@ func CheckCharts(targetDir string, reqs []ChartCheckRequest, activeSongIDs map[i
 
 // IndexDirectory enumerates all safe spinshare_*.srtb files in targetDir once and returns
 // sorted {fileReference, updateHash} entries. Enforces directory entry, chart count, total
-// byte, and 8-second time limits. Never disguises real I/O failures as an empty list.
+// byte, and time limits. Never disguises real I/O failures as an empty list.
 func IndexDirectory(targetDir string) ([]IndexedChart, error) {
+	return indexDirectory(targetDir, true, nil)
+}
+
+func indexDirectory(targetDir string, allowRecovery bool, cache *srtbHashCache) ([]IndexedChart, error) {
 	cleanTarget, err := fsguard.ValidateDirectorySyntax(targetDir)
 	if err != nil {
 		return nil, newErr("invalid_directory", err.Error(), err)
@@ -105,8 +198,10 @@ func IndexDirectory(targetDir string) ([]IndexedChart, error) {
 		}
 		return nil, newErr("io_error", err.Error(), err)
 	}
-	if err := RecoverInstallation(cleanTarget); err != nil {
-		return nil, err
+	if allowRecovery {
+		if err := RecoverInstallation(cleanTarget); err != nil {
+			return nil, err
+		}
 	}
 	guard, err := fsguard.PinDirectory(cleanTarget)
 	if err != nil {
@@ -150,22 +245,22 @@ func IndexDirectory(targetDir string) ([]IndexedChart, error) {
 			return nil, newErr("index_too_many_charts", "too many chart files in install directory", nil)
 		}
 		fullPath := filepath.Join(cleanTarget, entry.Name())
-		data, err := fsguard.ReadSafeRegularFile(fullPath, MaxChartSRTBBytes)
+		hashHex, size, err := readSRTBHashCached(fullPath, cache)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				chartCount--
+				continue
+			}
 			if errors.Is(err, fsguard.ErrReparsePoint) || errors.Is(err, fsguard.ErrHardLink) || errors.Is(err, fsguard.ErrUnsafePath) {
 				continue
 			}
 			return nil, newErr("io_error", "failed reading local chart during index", err)
 		}
-		totalBytes += int64(len(data))
+		totalBytes += size
 		if totalBytes > IndexMaxBytes {
 			return nil, newErr("index_too_large", "total local chart size exceeds limit", nil)
 		}
-		if !utf8.Valid(data) {
-			continue
-		}
-		sum := md5.Sum(data)
-		hashes[ref] = hex.EncodeToString(sum[:])
+		hashes[ref] = hashHex
 	}
 
 	out := make([]IndexedChart, 0, len(hashes))
@@ -278,6 +373,8 @@ func DeleteExactChart(targetDir, fileReference, expectedHash string) (int, error
 		}
 		sort.Strings(clips)
 		targets = append(targets, clips...)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return 0, newErr("unsafe_target", "unsafe AudioClips directory", err)
 	}
 
 	// Phase 1: Stage every file to .spinshare-delete-<rand>.tmp in its own parent dir.
@@ -303,13 +400,25 @@ func DeleteExactChart(targetDir, fileReference, expectedHash string) (int, error
 	for i, orig := range targets {
 		randHex, err := fsguard.RandomHex(4)
 		if err != nil {
-			rollbackAll()
-			return 0, newErr("delete_failed", err.Error(), err)
+			if rollbackAll() {
+				return 0, newErr("delete_failed", err.Error(), err)
+			}
+			return 0, newErr("delete_partial", "failed generating staging name and rollback was incomplete", err)
 		}
 		tmp := filepath.Join(filepath.Dir(orig), ".spinshare-delete-"+randHex+".tmp")
 		if err := fsguard.MoveNoOverwrite(orig, tmp); err != nil {
-			rollbackAll()
-			return 0, newErr("delete_failed", "failed staging file for deletion", err)
+			// On non-NTFS volumes where read-only can block rename, retry once after clearing READONLY.
+			if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+				if clrErr := fsguard.ClearReadOnlyNoFollow(orig); clrErr == nil {
+					err = fsguard.MoveNoOverwrite(orig, tmp)
+				}
+			}
+			if err != nil {
+				if rollbackAll() {
+					return 0, newErr("delete_failed", "failed staging file for deletion", err)
+				}
+				return 0, newErr("delete_partial", "failed staging file for deletion and rollback was incomplete", err)
+			}
 		}
 		staged = append(staged, stagedPair{orig: orig, temp: tmp})
 		// Immediately re-verify .srtb MD5 while staged to close TOCTOU window!
@@ -333,6 +442,9 @@ func DeleteExactChart(targetDir, fileReference, expectedHash string) (int, error
 
 	deletedCount := 0
 	for _, idx := range deleteOrder {
+		// Clear FILE_ATTRIBUTE_READONLY on staged temp before removal so legacy read-only charts
+		// never fail with ERROR_ACCESS_DENIED and leave the directory partially deleted.
+		_ = fsguard.ClearReadOnlyNoFollow(staged[idx].temp)
 		if err := os.Remove(staged[idx].temp); err != nil {
 			if deletedCount == 0 && rollbackAll() {
 				return 0, newErr("delete_failed", "failed deleting staged file", err)

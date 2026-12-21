@@ -11,6 +11,9 @@
     padding: 0 24px;
     background: var(--sidebar);
     border-bottom: 1px solid var(--line);
+    /* Native WebView2 non-client drag (>=131) + Wails JS drag fallback (<131). */
+    app-region: drag;
+    -webkit-app-region: drag;
     --wails-draggable: drag;
   }
 
@@ -19,7 +22,10 @@
   }
 
   .noDrag {
+    app-region: no-drag;
+    -webkit-app-region: no-drag;
     --wails-draggable: no-drag;
+    --wails-non-client-region: none;
   }
 
   .left {
@@ -32,7 +38,10 @@
     display: inline-flex;
     align-items: center;
     gap: 10px;
+    app-region: no-drag;
+    -webkit-app-region: no-drag;
     --wails-draggable: no-drag;
+    --wails-non-client-region: none;
     user-select: none;
   }
 
@@ -59,9 +68,10 @@
   }
 
   .backToTop {
-    position: fixed;
-    left: 20px;
-    top: 11px;
+    position: absolute;
+    left: -4px;
+    top: 50%;
+    transform: translateY(-50%);
     width: 42px;
     height: 42px;
     z-index: var(--z-back-to-top);
@@ -74,7 +84,10 @@
     justify-content: center;
     opacity: 0;
     pointer-events: none;
+    app-region: no-drag;
+    -webkit-app-region: no-drag;
     --wails-draggable: no-drag;
+    --wails-non-client-region: none;
     transition: opacity var(--motion-feedback) var(--ease-standard),
       background var(--motion-feedback) var(--ease-standard);
   }
@@ -107,7 +120,10 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    app-region: no-drag;
+    -webkit-app-region: no-drag;
     --wails-draggable: no-drag;
+    --wails-non-client-region: none;
   }
 
   .accountChip {
@@ -249,7 +265,10 @@
     align-items: stretch;
     height: var(--top);
     margin-left: 4px;
+    app-region: no-drag;
+    -webkit-app-region: no-drag;
     --wails-draggable: no-drag;
+    --wails-non-client-region: none;
   }
 
   .winBtn {
@@ -259,8 +278,27 @@
     align-items: center;
     justify-content: center;
     color: var(--muted);
+    app-region: no-drag;
+    -webkit-app-region: no-drag;
+    --wails-draggable: no-drag;
     transition: background var(--motion-feedback) var(--ease-standard),
       color var(--motion-feedback) var(--ease-standard);
+  }
+
+  .winMinimize {
+    --wails-non-client-region: minimize;
+  }
+
+  .winMaximize {
+    --wails-non-client-region: maximize;
+  }
+
+  .winClose {
+    --wails-non-client-region: close;
+  }
+
+  .modalCovered .winBtn {
+    --wails-non-client-region: none;
   }
 
   .winBtn:hover {
@@ -276,12 +314,22 @@
   /* Scoped CSS Module rule: hides ONLY .settingsLabel at <=1000px without ever touching avatars or notification dots! */
   @media (max-width: 1000px) {
     .topbar {
+      grid-template-columns: minmax(0, auto) minmax(140px, 1fr) auto;
       padding: 0 16px;
       gap: 10px;
     }
 
     .customChrome {
       padding-right: 0;
+    }
+
+    .right {
+      padding-left: 0;
+      gap: 6px;
+    }
+
+    .accountChip {
+      max-width: 112px;
     }
 
     .brandName {
@@ -303,11 +351,22 @@
     }
   }
 
+  @media (max-width: 860px) {
+    .username {
+      display: none;
+    }
+
+    .accountChip {
+      padding: 0 6px;
+      max-width: none;
+    }
+  }
+
   @media (max-width: 680px) {
     .topbar {
       padding: 0 10px;
       gap: 8px;
-      grid-template-columns: auto 1fr auto;
+      grid-template-columns: auto minmax(0, 1fr) auto;
     }
 
     .customChrome {
@@ -320,26 +379,26 @@
     }
 
     .brandName {
-      font-size: var(--type-compact-title);
+      display: none;
     }
 
     .backToTop {
-      left: 7px;
-      top: 9px;
-      width: 40px;
-      height: 40px;
+      left: -4px;
+      width: 38px;
+      height: 38px;
     }
 
     .right {
       padding-left: 0;
+      gap: 4px;
     }
 
-    .username {
-      display: none;
+    .actions {
+      gap: 6px;
     }
 
-    .accountChip {
-      padding: 0 6px;
+    .windowControls {
+      margin-left: 2px;
     }
   }
 }

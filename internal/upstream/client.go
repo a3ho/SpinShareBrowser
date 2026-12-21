@@ -11,16 +11,19 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/a3ho/SpinShareBrowser/internal/fsguard"
 	"github.com/a3ho/SpinShareBrowser/internal/session"
@@ -39,10 +42,11 @@ const (
 )
 
 var (
-	reNotifClearHref  = regexp.MustCompile(`^/notification/clear/(\d+)`)
-	reCSSURL          = regexp.MustCompile(`(?i)url\(\s*['"]?([^'")]+)['"]?\s*\)`)
-	rePlaylistInput   = regexp.MustCompile(`^playlist_(\d+)$`)
+	reNotifClearHref    = regexp.MustCompile(`^/notification/clear/(\d+)`)
+	reCSSURL            = regexp.MustCompile(`(?i)url\(\s*['"]?([^'")]+)['"]?\s*\)`)
+	rePlaylistInput     = regexp.MustCompile(`^playlist_(\d+)$`)
 	reLeadingWhitespace = regexp.MustCompile(`\s+`)
+	reSongPathID        = regexp.MustCompile(`^/song/(\d+)/?$`)
 )
 
 // UpstreamError represents a structured error code for signed-in web actions.
@@ -74,7 +78,146 @@ func ErrorCode(err error) string {
 	if errors.As(err, &ue) {
 		return ue.Code
 	}
+	var he *session.HTTPStatusError
+	if errors.As(err, &he) {
+		return he.Code
+	}
 	return ""
+}
+
+func checkWebHTTPStatus(code int, route string) error {
+	if code >= 200 && code < 300 {
+		return nil
+	}
+	switch code {
+	case http.StatusForbidden:
+		return &UpstreamError{Code: "upstream_forbidden", Message: fmt.Sprintf("HTTP 403 from %s", route)}
+	case http.StatusTooManyRequests:
+		return &UpstreamError{Code: "upstream_rate_limited", Message: fmt.Sprintf("HTTP 429 from %s", route)}
+	default:
+		if code >= 500 {
+			return &UpstreamError{Code: "upstream_server_error", Message: fmt.Sprintf("HTTP %d from %s", code, route)}
+		}
+		return &UpstreamError{Code: "upstream_http_error", Message: fmt.Sprintf("HTTP %d from %s", code, route)}
+	}
+}
+
+// decodePHPList decodes a JSON array, PHP associative array object ({"0":..., "2":...}),
+// null, or PHP false into a deterministic ordered slice of raw JSON items.
+func decodePHPList(raw json.RawMessage) ([]json.RawMessage, error) {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) || bytes.Equal(b, []byte("false")) {
+		return nil, nil
+	}
+	if b[0] == '[' {
+		var arr []json.RawMessage
+		if err := json.Unmarshal(b, &arr); err != nil {
+			return nil, err
+		}
+		return arr, nil
+	}
+	if b[0] == '{' {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(b, &obj); err != nil {
+			return nil, err
+		}
+		keys := make([]string, 0, len(obj))
+		for k := range obj {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			ni, erri := strconv.ParseInt(keys[i], 10, 64)
+			nj, errj := strconv.ParseInt(keys[j], 10, 64)
+			if erri == nil && errj == nil {
+				return ni < nj
+			}
+			return keys[i] < keys[j]
+		})
+		out := make([]json.RawMessage, 0, len(keys))
+		for _, k := range keys {
+			out = append(out, obj[k])
+		}
+		return out, nil
+	}
+	return nil, errors.New("expected JSON array, object, null, or false")
+}
+
+func parseFlexInt64(raw json.RawMessage) int64 {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) || bytes.Equal(b, []byte("false")) || bytes.Equal(b, []byte("true")) {
+		return 0
+	}
+	var n int64
+	if err := json.Unmarshal(b, &n); err == nil {
+		return n
+	}
+	var f float64
+	if err := json.Unmarshal(b, &f); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		return int64(f)
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {
+			return parsed
+		}
+	}
+	return 0
+}
+
+func parseFlexFloatPtr(raw json.RawMessage) *float64 {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) || bytes.Equal(b, []byte("false")) || bytes.Equal(b, []byte("true")) {
+		return nil
+	}
+	var f float64
+	if err := json.Unmarshal(b, &f); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		return &f
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		if parsed, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
+			return &parsed
+		}
+	}
+	return nil
+}
+
+func parseFlexString(raw json.RawMessage) string {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) || bytes.Equal(b, []byte("false")) || bytes.Equal(b, []byte("true")) {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		return s
+	}
+	if b[0] == '-' || (b[0] >= '0' && b[0] <= '9') {
+		var num json.Number
+		if err := json.Unmarshal(b, &num); err == nil {
+			return num.String()
+		}
+	}
+	return ""
+}
+
+func parseFlexBool(raw json.RawMessage) bool {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) || bytes.Equal(b, []byte("false")) || bytes.Equal(b, []byte("0")) {
+		return false
+	}
+	if bytes.Equal(b, []byte("true")) || bytes.Equal(b, []byte("1")) {
+		return true
+	}
+	var n int64
+	if err := json.Unmarshal(b, &n); err == nil {
+		return n != 0
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		low := strings.ToLower(strings.TrimSpace(s))
+		return low == "1" || low == "true" || low == "yes"
+	}
+	return false
 }
 
 // PlaylistSummary matches /api/user/{id}/playlists.
@@ -271,7 +414,7 @@ func (c *Client) GetUserTab(ctx context.Context, userID int64, tab string) (json
 }
 
 // GetSongReviews fetches public reviews via GET /api/song/{songId}/reviews (zero view increment).
-// Properly normalizes upstream empty-review quirk ({average: false} with missing/null reviews).
+// Tolerates PHP empty-review quirks (false, null, associative objects, Symfony DateTime objects).
 func (c *Client) GetSongReviews(ctx context.Context, songID int64) (ReviewsResponse, error) {
 	if songID <= 0 {
 		return ReviewsResponse{}, &UpstreamError{Code: "invalid_song_id", Message: "invalid songId"}
@@ -280,50 +423,51 @@ func (c *Client) GetSongReviews(ctx context.Context, songID int64) (ReviewsRespo
 	if err != nil {
 		return ReviewsResponse{}, err
 	}
+	res := ReviewsResponse{Reviews: []ReviewItem{}}
+	trimmedData := bytes.TrimSpace(data)
+	if len(trimmedData) == 0 || bytes.Equal(trimmedData, []byte("false")) || bytes.Equal(trimmedData, []byte("null")) || bytes.Equal(trimmedData, []byte("[]")) {
+		return res, nil
+	}
 	var rawObj struct {
 		Average json.RawMessage `json:"average"`
 		Reviews json.RawMessage `json:"reviews"`
 	}
-	if err := json.Unmarshal(data, &rawObj); err != nil {
+	if err := json.Unmarshal(trimmedData, &rawObj); err != nil {
 		return ReviewsResponse{}, &UpstreamError{Code: "invalid_response", Message: "invalid reviews envelope", Cause: err}
 	}
-	res := ReviewsResponse{Reviews: []ReviewItem{}}
-	avgTrim := strings.TrimSpace(string(rawObj.Average))
-	if avgTrim != "" && avgTrim != "false" && avgTrim != "null" {
-		var f float64
-		if err := json.Unmarshal(rawObj.Average, &f); err == nil {
-			res.Average = &f
-		}
-	}
-	revTrim := strings.TrimSpace(string(rawObj.Reviews))
-	if revTrim == "" || revTrim == "null" {
-		if avgTrim == "false" || avgTrim == "null" || avgTrim == "" {
-			return res, nil
-		}
-		return ReviewsResponse{}, &UpstreamError{Code: "invalid_response", Message: "missing reviews array with non-false average"}
-	}
-	var rawList []struct {
-		ID          int64           `json:"id"`
-		Recommended bool            `json:"recommended"`
-		Comment     string          `json:"comment"`
-		ReviewDate  json.RawMessage `json:"reviewDate"`
-		User        struct {
-			ID       int64  `json:"id"`
-			Username string `json:"username"`
-			Avatar   string `json:"avatar"`
-		} `json:"user"`
-	}
-	if err := json.Unmarshal(rawObj.Reviews, &rawList); err != nil {
+	res.Average = parseFlexFloatPtr(rawObj.Average)
+
+	rawItems, err := decodePHPList(rawObj.Reviews)
+	if err != nil {
 		return ReviewsResponse{}, &UpstreamError{Code: "invalid_response", Message: "invalid reviews list", Cause: err}
 	}
-	for _, r := range rawList {
+	for _, item := range rawItems {
+		var r struct {
+			ID          json.RawMessage `json:"id"`
+			Recommended json.RawMessage `json:"recommended"`
+			Comment     json.RawMessage `json:"comment"`
+			ReviewDate  json.RawMessage `json:"reviewDate"`
+			User        json.RawMessage `json:"user"`
+		}
+		if err := json.Unmarshal(item, &r); err != nil {
+			continue
+		}
+		var u struct {
+			ID       json.RawMessage `json:"id"`
+			Username json.RawMessage `json:"username"`
+			Avatar   json.RawMessage `json:"avatar"`
+		}
+		uTrim := bytes.TrimSpace(r.User)
+		if len(uTrim) > 0 && uTrim[0] == '{' {
+			_ = json.Unmarshal(uTrim, &u)
+		}
 		res.Reviews = append(res.Reviews, ReviewItem{
-			ID:          r.ID,
-			UserID:      r.User.ID,
-			Username:    r.User.Username,
-			Avatar:      r.User.Avatar,
-			Recommended: r.Recommended,
-			Comment:     r.Comment,
+			ID:          parseFlexInt64(r.ID),
+			UserID:      parseFlexInt64(u.ID),
+			Username:    parseFlexString(u.Username),
+			Avatar:      parseFlexString(u.Avatar),
+			Recommended: parseFlexBool(r.Recommended),
+			Comment:     parseFlexString(r.Comment),
 			ReviewDate:  parseFlexibleDate(r.ReviewDate),
 		})
 	}
@@ -369,35 +513,50 @@ func (c *Client) ListMyPlaylists(ctx context.Context) ([]PlaylistSummary, error)
 }
 
 // ListUserPlaylists returns a user's playlists via GET /api/user/{id}/playlists.
+// Tolerates PHP false, null, and associative object encodings.
 func (c *Client) ListUserPlaylists(ctx context.Context, userID int64) ([]PlaylistSummary, error) {
 	data, err := c.PublicAPIJSON(ctx, http.MethodGet, fmt.Sprintf("/api/user/%d/playlists", userID), nil)
 	if err != nil {
 		return nil, err
 	}
-	var raw []struct {
-		ID    int64           `json:"id"`
-		Title string          `json:"title"`
-		Songs json.RawMessage `json:"songs"`
-		Cover string          `json:"cover"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
+	rawItems, err := decodePHPList(data)
+	if err != nil {
 		return nil, &UpstreamError{Code: "invalid_response", Message: "invalid playlists payload", Cause: err}
 	}
-	out := make([]PlaylistSummary, 0, len(raw))
-	for _, p := range raw {
+	out := make([]PlaylistSummary, 0, len(rawItems))
+	for _, item := range rawItems {
+		var p struct {
+			ID    json.RawMessage `json:"id"`
+			Title json.RawMessage `json:"title"`
+			Songs json.RawMessage `json:"songs"`
+			Cover json.RawMessage `json:"cover"`
+		}
+		if err := json.Unmarshal(item, &p); err != nil {
+			continue
+		}
 		count := 0
-		if err := json.Unmarshal(p.Songs, &count); err != nil {
-			var arr []json.RawMessage
-			if json.Unmarshal(p.Songs, &arr) == nil {
-				count = len(arr)
+		sTrim := bytes.TrimSpace(p.Songs)
+		if len(sTrim) > 0 && (sTrim[0] == '[' || sTrim[0] == '{') {
+			if list, err := decodePHPList(sTrim); err == nil {
+				count = len(list)
+			}
+		} else {
+			if n := parseFlexInt64(sTrim); n > 0 {
+				count = int(n)
 			}
 		}
-		out = append(out, PlaylistSummary{ID: p.ID, Title: p.Title, Songs: count, Cover: p.Cover})
+		out = append(out, PlaylistSummary{
+			ID:    parseFlexInt64(p.ID),
+			Title: parseFlexString(p.Title),
+			Songs: count,
+			Cover: parseFlexString(p.Cover),
+		})
 	}
 	return out, nil
 }
 
 // GetPlaylistDetail fetches full playlist details including songIds via GET /api/playlist/{id}.
+// Tolerates PHP false, null, and associative object encodings.
 func (c *Client) GetPlaylistDetail(ctx context.Context, playlistID int64) (PlaylistDetail, error) {
 	if playlistID <= 0 {
 		return PlaylistDetail{}, &UpstreamError{Code: "invalid_playlist_id", Message: "invalid playlistId"}
@@ -407,28 +566,45 @@ func (c *Client) GetPlaylistDetail(ctx context.Context, playlistID int64) (Playl
 		return PlaylistDetail{}, err
 	}
 	var raw struct {
-		ID          int64  `json:"id"`
-		Title       string `json:"title"`
-		Description string `json:"description"`
-		Cover       string `json:"cover"`
-		Songs       []struct {
-			ID int64 `json:"id"`
-		} `json:"songs"`
+		ID          json.RawMessage `json:"id"`
+		Title       json.RawMessage `json:"title"`
+		Description json.RawMessage `json:"description"`
+		Cover       json.RawMessage `json:"cover"`
+		Songs       json.RawMessage `json:"songs"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return PlaylistDetail{}, &UpstreamError{Code: "invalid_response", Message: "invalid playlist detail", Cause: err}
 	}
-	ids := make([]int64, 0, len(raw.Songs))
-	for _, s := range raw.Songs {
-		if s.ID > 0 {
-			ids = append(ids, s.ID)
+	songItems, err := decodePHPList(raw.Songs)
+	if err != nil {
+		return PlaylistDetail{}, &UpstreamError{Code: "invalid_response", Message: "invalid playlist songs list", Cause: err}
+	}
+	ids := make([]int64, 0, len(songItems))
+	for _, sItem := range songItems {
+		st := bytes.TrimSpace(sItem)
+		if len(st) == 0 {
+			continue
+		}
+		var sid int64
+		if st[0] == '{' {
+			var sObj struct {
+				ID json.RawMessage `json:"id"`
+			}
+			if json.Unmarshal(st, &sObj) == nil {
+				sid = parseFlexInt64(sObj.ID)
+			}
+		} else {
+			sid = parseFlexInt64(st)
+		}
+		if sid > 0 {
+			ids = append(ids, sid)
 		}
 	}
 	return PlaylistDetail{
-		ID:          raw.ID,
-		Title:       raw.Title,
-		Description: raw.Description,
-		Cover:       raw.Cover,
+		ID:          parseFlexInt64(raw.ID),
+		Title:       parseFlexString(raw.Title),
+		Description: parseFlexString(raw.Description),
+		Cover:       parseFlexString(raw.Cover),
 		SongIDs:     ids,
 	}, nil
 }
@@ -438,10 +614,10 @@ func (c *Client) GetPlaylistDetail(ctx context.Context, playlistID int64) (Playl
 func (c *Client) CreatePlaylist(ctx context.Context, title, description string) (PlaylistSummary, error) {
 	title = strings.TrimSpace(title)
 	description = strings.TrimSpace(description)
-	if len(title) < 1 || len(title) > 64 {
+	if titleLen := utf8.RuneCountInString(title); titleLen < 1 || titleLen > 64 {
 		return PlaylistSummary{}, &UpstreamError{Code: "invalid_title", Message: "playlist title must be 1..64 characters"}
 	}
-	if len(description) > 512 {
+	if utf8.RuneCountInString(description) > 512 {
 		return PlaylistSummary{}, &UpstreamError{Code: "invalid_description", Message: "playlist description exceeds 512 characters"}
 	}
 	var created PlaylistSummary
@@ -455,8 +631,11 @@ func (c *Client) CreatePlaylist(ctx context.Context, title, description string) 
 			beforeIDs[p.ID] = true
 		}
 
-		_, _, formHTML, err := c.sess.DoRequest(qCtx, http.MethodGet, "/playlist/create", "", nil, 30*time.Second)
+		getCode, _, formHTML, err := c.sess.DoRequest(qCtx, http.MethodGet, "/playlist/create", "", nil, 30*time.Second)
 		if err != nil {
+			return err
+		}
+		if err := checkWebHTTPStatus(getCode, "/playlist/create"); err != nil {
 			return err
 		}
 		csrf := session.ExtractCSRFToken(formHTML)
@@ -488,7 +667,12 @@ func (c *Client) CreatePlaylist(ctx context.Context, title, description string) 
 			return err
 		}
 
-		if _, _, _, err := c.sess.DoRequest(qCtx, http.MethodPost, "/playlist/create", mw.FormDataContentType(), &body, 60*time.Second); err != nil {
+		// CSRF-bearing POST: never blindly replay stale _token after auto-renew.
+		postCode, _, _, err := c.sess.DoRequestNoAutoRenew(qCtx, http.MethodPost, "/playlist/create", mw.FormDataContentType(), &body, 60*time.Second)
+		if err != nil {
+			return err
+		}
+		if err := checkWebHTTPStatus(postCode, "/playlist/create"); err != nil {
 			return err
 		}
 
@@ -531,7 +715,12 @@ func (c *Client) DeletePlaylist(ctx context.Context, playlistID int64) error {
 		if !found {
 			return &UpstreamError{Code: "playlist_not_found", Message: "playlist not found in your account"}
 		}
-		if _, _, _, err := c.sess.DoRequest(qCtx, http.MethodGet, fmt.Sprintf("/playlist/%d/delete", playlistID), "", nil, 30*time.Second); err != nil {
+		delPath := fmt.Sprintf("/playlist/%d/delete", playlistID)
+		delCode, _, _, err := c.sess.DoRequest(qCtx, http.MethodGet, delPath, "", nil, 30*time.Second)
+		if err != nil {
+			return err
+		}
+		if err := checkWebHTTPStatus(delCode, delPath); err != nil {
 			return err
 		}
 		after, err := c.ListMyPlaylists(qCtx)
@@ -559,7 +748,12 @@ func (c *Client) RemoveSongFromPlaylist(ctx context.Context, playlistID, songID 
 }
 
 func (c *Client) removeSongLocked(ctx context.Context, playlistID, songID int64) error {
-	if _, _, _, err := c.sess.DoRequest(ctx, http.MethodGet, fmt.Sprintf("/playlist/%d/song/%d/delete", playlistID, songID), "", nil, 30*time.Second); err != nil {
+	rmPath := fmt.Sprintf("/playlist/%d/song/%d/delete", playlistID, songID)
+	code, _, _, err := c.sess.DoRequest(ctx, http.MethodGet, rmPath, "", nil, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	if err := checkWebHTTPStatus(code, rmPath); err != nil {
 		return err
 	}
 	detail, err := c.GetPlaylistDetail(ctx, playlistID)
@@ -638,38 +832,41 @@ func (c *Client) SetSongMembership(ctx context.Context, songID int64, wantedIDs 
 			return nil
 		}
 
-		// Additions require POST /song/{id} with checkbox indices matched by rendered title
-		// (production /song/{id} lists checkboxes oldest-first, opposite of /api/user/{id}/playlists).
-		_, _, pageHTML, err := c.sess.DoRequest(qCtx, http.MethodGet, fmt.Sprintf("/song/%d", songID), "", nil, 30*time.Second)
+		// Additions require POST /song/{id} with checkbox indices aligned 1:1 against the
+		// reversed API playlist list (production /song/{id} renders checkboxes oldest-first,
+		// exact reverse of /api/user/{id}/playlists), verifying every title so duplicate-title
+		// playlists never map to the wrong checkbox.
+		songPath := fmt.Sprintf("/song/%d", songID)
+		getCode, _, pageHTML, err := c.sess.DoRequest(qCtx, http.MethodGet, songPath, "", nil, 30*time.Second)
 		if err != nil {
 			return err
 		}
+		if err := checkWebHTTPStatus(getCode, songPath); err != nil {
+			return err
+		}
 		boxes := parsePlaylistCheckboxes(pageHTML)
-		if len(boxes) == 0 {
-			return &UpstreamError{Code: "membership_unverified", Message: "no playlist checkboxes found on song page"}
+		if len(boxes) == 0 || len(boxes) != len(mine) {
+			return &UpstreamError{Code: "membership_unverified", Message: "playlist checkbox count on song page does not match owned playlists"}
 		}
 
-		// Map each owned playlist ID -> checkbox index by exact title matching (handling oldest-first order).
-		usedIdx := make(map[int]bool)
+		idToCheckboxIdx, ok := matchPlaylistCheckboxes(mine, boxes)
+		if !ok {
+			return &UpstreamError{Code: "membership_unverified", Message: "could not align playlist checkboxes with owned playlists"}
+		}
+
 		form := url.Values{}
 		form.Set("submitPlaylist", "1")
-		for pid := range wanted {
-			title := strings.TrimSpace(knownByID[pid].Title)
-			matchedIdx := -1
-			for _, cb := range boxes {
-				if !usedIdx[cb.index] && strings.TrimSpace(cb.title) == title {
-					matchedIdx = cb.index
-					break
-				}
+		for _, p := range mine {
+			if wanted[p.ID] {
+				form.Set(fmt.Sprintf("playlist_%d", idToCheckboxIdx[p.ID]), "on")
 			}
-			if matchedIdx < 0 {
-				return &UpstreamError{Code: "membership_unverified", Message: "could not match playlist checkbox on song page"}
-			}
-			usedIdx[matchedIdx] = true
-			form.Set(fmt.Sprintf("playlist_%d", matchedIdx), "on")
 		}
 
-		if _, _, _, err := c.sess.DoRequest(qCtx, http.MethodPost, fmt.Sprintf("/song/%d", songID), "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), 30*time.Second); err != nil {
+		postCode, _, _, err := c.sess.DoRequest(qCtx, http.MethodPost, songPath, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), 30*time.Second)
+		if err != nil {
+			return err
+		}
+		if err := checkWebHTTPStatus(postCode, songPath); err != nil {
 			return err
 		}
 
@@ -698,6 +895,47 @@ func (c *Client) SetSongMembership(ctx context.Context, songID int64, wantedIDs 
 type playlistCheckbox struct {
 	index int
 	title string
+}
+
+// matchPlaylistCheckboxes aligns owned playlists (newest-first from /api/user/{id}/playlists)
+// in reverse order against oldest-first checkboxes on /song/{id}, verifying every title.
+// If duplicate titles exist, ONLY exact reverse positional alignment is accepted.
+func matchPlaylistCheckboxes(mine []PlaylistSummary, boxes []playlistCheckbox) (map[int64]int, bool) {
+	if len(mine) == 0 || len(boxes) != len(mine) {
+		return nil, false
+	}
+	revMatch := true
+	idToIdx := make(map[int64]int, len(mine))
+	for i := 0; i < len(mine); i++ {
+		p := mine[len(mine)-1-i]
+		cb := boxes[i]
+		if strings.TrimSpace(cb.title) != strings.TrimSpace(p.Title) {
+			revMatch = false
+			break
+		}
+		idToIdx[p.ID] = cb.index
+	}
+	if revMatch {
+		return idToIdx, true
+	}
+
+	// Only consider forward positional alignment if every playlist title is unique.
+	seenTitles := make(map[string]bool, len(mine))
+	for _, p := range mine {
+		t := strings.TrimSpace(p.Title)
+		if seenTitles[t] {
+			return nil, false
+		}
+		seenTitles[t] = true
+	}
+	fwdMap := make(map[int64]int, len(mine))
+	for i := 0; i < len(mine); i++ {
+		if strings.TrimSpace(boxes[i].title) != strings.TrimSpace(mine[i].Title) {
+			return nil, false
+		}
+		fwdMap[mine[i].ID] = boxes[i].index
+	}
+	return fwdMap, true
 }
 
 func parsePlaylistCheckboxes(rawHTML []byte) []playlistCheckbox {
@@ -755,7 +993,7 @@ func (c *Client) PostReview(ctx context.Context, songID int64, recommended bool,
 		return ReviewItem{}, &UpstreamError{Code: "invalid_song_id", Message: "invalid songId"}
 	}
 	comment = strings.TrimSpace(comment)
-	if len(comment) < 1 || len(comment) > 2000 {
+	if commentLen := utf8.RuneCountInString(comment); commentLen < 1 || commentLen > 2000 {
 		return ReviewItem{}, &UpstreamError{Code: "invalid_comment", Message: "comment must be 1..2000 characters"}
 	}
 	var created ReviewItem
@@ -778,7 +1016,11 @@ func (c *Client) PostReview(ctx context.Context, songID int64, recommended bool,
 		reviewPath := fmt.Sprintf("/song/%d?tab=reviews&action=add", songID)
 		// Warm the review form route first (matching SpinShare's web flow and verifying
 		// live session status via <aside> before submitting the form).
-		if _, _, _, err := c.sess.DoRequest(qCtx, http.MethodGet, reviewPath, "", nil, 30*time.Second); err != nil {
+		getCode, _, _, err := c.sess.DoRequest(qCtx, http.MethodGet, reviewPath, "", nil, 30*time.Second)
+		if err != nil {
+			return err
+		}
+		if err := checkWebHTTPStatus(getCode, reviewPath); err != nil {
 			return err
 		}
 
@@ -791,7 +1033,11 @@ func (c *Client) PostReview(ctx context.Context, songID int64, recommended bool,
 		form.Set("reviewComment", comment)
 		form.Set("submitReview", "Submit")
 
-		if _, _, _, err := c.sess.DoRequest(qCtx, http.MethodPost, reviewPath, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), 30*time.Second); err != nil {
+		postCode, _, _, err := c.sess.DoRequest(qCtx, http.MethodPost, reviewPath, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), 30*time.Second)
+		if err != nil {
+			return err
+		}
+		if err := checkWebHTTPStatus(postCode, reviewPath); err != nil {
 			return err
 		}
 
@@ -840,7 +1086,12 @@ func (c *Client) DeleteReview(ctx context.Context, songID, reviewID int64) error
 			return &UpstreamError{Code: "review_not_found", Message: "target review not owned by current user"}
 		}
 
-		if _, _, _, err := c.sess.DoRequest(qCtx, http.MethodGet, fmt.Sprintf("/song/%d/review/%d/delete", songID, reviewID), "", nil, 30*time.Second); err != nil {
+		delRevPath := fmt.Sprintf("/song/%d/review/%d/delete", songID, reviewID)
+		delCode, _, _, err := c.sess.DoRequest(qCtx, http.MethodGet, delRevPath, "", nil, 30*time.Second)
+		if err != nil {
+			return err
+		}
+		if err := checkWebHTTPStatus(delCode, delRevPath); err != nil {
 			return err
 		}
 
@@ -859,8 +1110,11 @@ func (c *Client) DeleteReview(ctx context.Context, songID, reviewID int64) error
 
 // FetchNotifications reads unread notifications from GET / (called ONLY on explicit user open).
 func (c *Client) FetchNotifications(ctx context.Context) (NotificationsResponse, error) {
-	_, _, rawHTML, err := c.sess.DoRequest(ctx, http.MethodGet, "/", "", nil, 30*time.Second)
+	code, _, rawHTML, err := c.sess.DoRequest(ctx, http.MethodGet, "/", "", nil, 30*time.Second)
 	if err != nil {
+		return NotificationsResponse{}, err
+	}
+	if err := checkWebHTTPStatus(code, "/"); err != nil {
 		return NotificationsResponse{}, err
 	}
 	items := parseNotificationsHTML(rawHTML)
@@ -875,8 +1129,11 @@ func (c *Client) ClearNotification(ctx context.Context, notifID int64) (int, err
 	var unread int
 	err := c.sess.WriteQueue().Do(ctx, func(qCtx context.Context) error {
 		path := fmt.Sprintf("/notification/clear/%d?returnUrl=%s", notifID, url.QueryEscape(ReturnURL))
-		_, _, body, err := c.sess.DoRequest(qCtx, http.MethodGet, path, "", nil, 30*time.Second)
+		code, _, body, err := c.sess.DoRequest(qCtx, http.MethodGet, path, "", nil, 30*time.Second)
 		if err != nil {
+			return err
+		}
+		if err := checkWebHTTPStatus(code, path); err != nil {
 			return err
 		}
 		items := parseNotificationsHTML(body)
@@ -895,8 +1152,11 @@ func (c *Client) ClearNotification(ctx context.Context, notifID int64) (int, err
 func (c *Client) ClearAllNotifications(ctx context.Context) (int, error) {
 	err := c.sess.WriteQueue().Do(ctx, func(qCtx context.Context) error {
 		path := "/notification/clearAll?returnUrl=" + url.QueryEscape(ReturnURL)
-		_, _, body, err := c.sess.DoRequest(qCtx, http.MethodGet, path, "", nil, 30*time.Second)
+		code, _, body, err := c.sess.DoRequest(qCtx, http.MethodGet, path, "", nil, 30*time.Second)
 		if err != nil {
+			return err
+		}
+		if err := checkWebHTTPStatus(code, path); err != nil {
 			return err
 		}
 		items := parseNotificationsHTML(body)
@@ -957,20 +1217,18 @@ func parseNotificationsHTML(rawHTML []byte) []NotificationItem {
 	return out
 }
 
-// RegisterPickedZip validates a native-dialog-selected .zip path via fsguard (rejecting UNC,
-// reparse points, hard links, oversized or non-ZIP files) and returns an opaque handle token.
+// RegisterPickedZip validates a native-dialog-selected .zip path via fsguard (allowing single
+// ZIP files directly under a drive root such as D:\backup.zip while rejecting UNC, reparse points,
+// hard links, disallowed network/optical drives, oversized or non-ZIP files) and returns an opaque handle token.
 func (c *Client) RegisterPickedZip(path string) (PickedFileHandle, error) {
-	dir := filepath.Dir(path)
-	if _, err := fsguard.ValidateDirectorySyntax(dir); err != nil {
+	cleanPath, err := fsguard.ValidateFilePath(path)
+	if err != nil {
 		return PickedFileHandle{}, &UpstreamError{Code: "invalid_backup", Message: "selected ZIP path is unsafe", Cause: err}
 	}
-	if err := fsguard.ValidateDirectory(dir); err != nil {
-		return PickedFileHandle{}, &UpstreamError{Code: "invalid_backup", Message: "selected ZIP directory is unsafe", Cause: err}
-	}
-	if !strings.EqualFold(filepath.Ext(path), ".zip") {
+	if !strings.EqualFold(filepath.Ext(cleanPath), ".zip") {
 		return PickedFileHandle{}, &UpstreamError{Code: "invalid_backup", Message: "selected file must be a .zip archive"}
 	}
-	f, info, err := fsguard.OpenSafeRegularFile(path)
+	f, info, err := fsguard.OpenSafeRegularFile(cleanPath)
 	if err != nil {
 		return PickedFileHandle{}, &UpstreamError{Code: "invalid_backup", Message: "cannot safely open selected ZIP", Cause: err}
 	}
@@ -979,7 +1237,7 @@ func (c *Client) RegisterPickedZip(path string) (PickedFileHandle, error) {
 	if size <= 0 || size > MaxUploadZipBytes {
 		return PickedFileHandle{}, &UpstreamError{Code: "invalid_backup", Message: "ZIP file must be between 1 byte and 512 MiB"}
 	}
-	zr, err := zip.OpenReader(path)
+	zr, err := zip.OpenReader(cleanPath)
 	if err != nil {
 		return PickedFileHandle{}, &UpstreamError{Code: "invalid_backup", Message: "selected file is not a valid ZIP archive", Cause: err}
 	}
@@ -989,7 +1247,7 @@ func (c *Client) RegisterPickedZip(path string) (PickedFileHandle, error) {
 	if err != nil {
 		return PickedFileHandle{}, err
 	}
-	base := filepath.Base(path)
+	base := filepath.Base(cleanPath)
 	c.pickMu.Lock()
 	// Prune stale tokens older than 30 minutes.
 	cutoff := time.Now().Add(-30 * time.Minute)
@@ -998,7 +1256,7 @@ func (c *Client) RegisterPickedZip(path string) (PickedFileHandle, error) {
 			delete(c.picked, k)
 		}
 	}
-	c.picked[tok] = pickedEntry{path: path, fileName: base, size: size, createdAt: time.Now()}
+	c.picked[tok] = pickedEntry{path: cleanPath, fileName: base, size: size, createdAt: time.Now()}
 	c.pickMu.Unlock()
 
 	return PickedFileHandle{Token: tok, FileName: base, Size: size}, nil
@@ -1007,8 +1265,11 @@ func (c *Client) RegisterPickedZip(path string) (PickedFileHandle, error) {
 // GetUploadOptions parses <select name="form[dlc]"> and <select name="form[publicationStatus]">
 // from GET /upload using golang.org/x/net/html (no fragile regex).
 func (c *Client) GetUploadOptions(ctx context.Context) (UploadOptions, error) {
-	_, _, rawHTML, err := c.sess.DoRequest(ctx, http.MethodGet, "/upload", "", nil, 30*time.Second)
+	code, _, rawHTML, err := c.sess.DoRequest(ctx, http.MethodGet, "/upload", "", nil, 30*time.Second)
 	if err != nil {
+		return UploadOptions{}, err
+	}
+	if err := checkWebHTTPStatus(code, "/upload"); err != nil {
 		return UploadOptions{}, err
 	}
 	return parseUploadOptionsHTML(rawHTML), nil
@@ -1055,21 +1316,55 @@ func parseUploadOptionsHTML(rawHTML []byte) UploadOptions {
 	return opts
 }
 
+func containsSelectOption(options []SelectOption, val int) bool {
+	for _, opt := range options {
+		if opt.Value == val {
+			return true
+		}
+	}
+	return false
+}
+
+func validateFormOptions(opts UploadOptions, dlc, publicationStatus int) error {
+	if len(opts.DLC) > 0 && !containsSelectOption(opts.DLC, dlc) {
+		return &UpstreamError{Code: "invalid_dlc", Message: "invalid DLC option"}
+	}
+	if len(opts.Publication) > 0 && !containsSelectOption(opts.Publication, publicationStatus) {
+		return &UpstreamError{Code: "invalid_publication", Message: "invalid publication status"}
+	}
+	return nil
+}
+
+func extractSongIDFromURL(u *url.URL) (int64, bool) {
+	if u == nil {
+		return 0, false
+	}
+	m := reSongPathID.FindStringSubmatch(u.Path)
+	if m == nil {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
+}
+
 // UploadChart streams a picker-registered ZIP file via io.Pipe + multipart.Writer
 // (constant RAM < 16 MiB) through the serial WriteQueue with a 600s unified timeout.
 func (c *Client) UploadChart(ctx context.Context, req UploadRequest) (int64, error) {
 	desc := strings.TrimSpace(req.Description)
 	tags := strings.TrimSpace(req.Tags)
-	if len(desc) > 4000 {
+	if utf8.RuneCountInString(desc) > 4000 {
 		return 0, &UpstreamError{Code: "invalid_description", Message: "description exceeds 4000 chars"}
 	}
-	if len(tags) > 200 {
+	if utf8.RuneCountInString(tags) > 200 {
 		return 0, &UpstreamError{Code: "invalid_tags", Message: "tags exceed 200 chars"}
 	}
-	if req.DLC < 0 || req.DLC > 3 {
+	if req.DLC < 0 {
 		return 0, &UpstreamError{Code: "invalid_dlc", Message: "invalid DLC option"}
 	}
-	if req.PublicationStatus < 0 || req.PublicationStatus > 2 {
+	if req.PublicationStatus < 0 {
 		return 0, &UpstreamError{Code: "invalid_publication", Message: "invalid publication status"}
 	}
 
@@ -1090,25 +1385,31 @@ func (c *Client) UploadChart(ctx context.Context, req UploadRequest) (int64, err
 		if err != nil {
 			return err
 		}
-		beforeIDs, err := c.listUserChartIDs(qCtx, ident.UserID)
+		// Best-effort snapshot of public charts as fallback if server does not redirect to /song/{id}.
+		beforeIDs, beforeErr := c.listUserChartIDs(qCtx, ident.UserID)
+
+		getCode, _, formHTML, err := c.sess.DoRequest(qCtx, http.MethodGet, "/upload", "", nil, 30*time.Second)
 		if err != nil {
 			return err
 		}
-
-		_, _, formHTML, err := c.sess.DoRequest(qCtx, http.MethodGet, "/upload", "", nil, 30*time.Second)
-		if err != nil {
+		if err := checkWebHTTPStatus(getCode, "/upload"); err != nil {
 			return err
 		}
 		csrf := session.ExtractCSRFToken(formHTML)
 		if csrf == "" {
 			return &UpstreamError{Code: "csrf_missing", Message: "missing CSRF token on /upload"}
 		}
-
-		// Re-verify parent directory and re-open regular file safely right before streaming.
-		if err := fsguard.ValidateDirectory(filepath.Dir(picked.path)); err != nil {
-			return &UpstreamError{Code: "invalid_backup", Message: "selected ZIP parent directory is unsafe", Cause: err}
+		opts := parseUploadOptionsHTML(formHTML)
+		if err := validateFormOptions(opts, req.DLC, req.PublicationStatus); err != nil {
+			return err
 		}
-		f, info, err := fsguard.OpenSafeRegularFile(picked.path)
+
+		// Re-verify file path and re-open regular file safely right before streaming.
+		cleanPickedPath, err := fsguard.ValidateFilePath(picked.path)
+		if err != nil {
+			return &UpstreamError{Code: "invalid_backup", Message: "selected ZIP path is unsafe", Cause: err}
+		}
+		f, info, err := fsguard.OpenSafeRegularFile(cleanPickedPath)
 		if err != nil {
 			return &UpstreamError{Code: "invalid_backup", Message: "cannot reopen selected ZIP", Cause: err}
 		}
@@ -1144,12 +1445,12 @@ func (c *Client) UploadChart(ctx context.Context, req UploadRequest) (int64, err
 			if pipeErr = mw.WriteField("form[publicationStatus]", strconv.Itoa(req.PublicationStatus)); pipeErr != nil {
 				return
 			}
-			explicitVal := ""
+			// Symfony CheckboxType treats ANY submitted field value (even "") as checked;
+			// omit form[isExplicit] completely when IsExplicit == false.
 			if req.IsExplicit {
-				explicitVal = "1"
-			}
-			if pipeErr = mw.WriteField("form[isExplicit]", explicitVal); pipeErr != nil {
-				return
+				if pipeErr = mw.WriteField("form[isExplicit]", "1"); pipeErr != nil {
+					return
+				}
 			}
 			if pipeErr = mw.WriteField("form[save]", ""); pipeErr != nil {
 				return
@@ -1174,99 +1475,123 @@ func (c *Client) UploadChart(ctx context.Context, req UploadRequest) (int64, err
 			pipeErr = mw.Close()
 		}()
 
-		if _, _, _, err := c.sess.DoRequest(qCtx, http.MethodPost, "/upload", contentType, pr, UploadTimeout); err != nil {
+		// CSRF-bearing POST: never blindly replay stale _token after auto-renew.
+		postCode, finalURL, _, err := c.sess.DoRequestNoAutoRenew(qCtx, http.MethodPost, "/upload", contentType, pr, UploadTimeout)
+		if err != nil {
 			_ = pr.Close()
 			return err
 		}
-
-		afterIDs, err := c.listUserChartIDs(qCtx, ident.UserID)
-		if err != nil {
+		if err := checkWebHTTPStatus(postCode, "/upload"); err != nil {
 			return err
 		}
-		var added []int64
-		for id := range afterIDs {
-			if !beforeIDs[id] {
-				added = append(added, id)
+
+		// Primary verification: parse /song/{id} from finalURL (supports Public, Unlisted, and Private charts).
+		if id, ok := extractSongIDFromURL(finalURL); ok {
+			newSongID = id
+			return nil
+		}
+
+		// Fallback for responses that stayed on /upload without redirecting: diff public charts.
+		if beforeErr == nil {
+			afterIDs, err := c.listUserChartIDs(qCtx, ident.UserID)
+			if err != nil {
+				return err
+			}
+			var added []int64
+			for id := range afterIDs {
+				if !beforeIDs[id] {
+					added = append(added, id)
+				}
+			}
+			if len(added) == 1 {
+				newSongID = added[0]
+				return nil
 			}
 		}
-		if len(added) != 1 {
-			return &UpstreamError{Code: "upload_rejected", Message: "could not verify uploaded chart"}
-		}
-		newSongID = added[0]
-		return nil
+		return &UpstreamError{Code: "upload_rejected", Message: "could not verify uploaded chart"}
 	})
 	return newSongID, err
 }
 
-// UpdateChart updates metadata for an owned chart via POST /song/{id}/update.
+// UpdateChart updates metadata for an owned chart (including Unlisted/Private charts)
+// via GET/POST /song/{id}/update without requiring visibility in the public user chart list.
 func (c *Client) UpdateChart(ctx context.Context, req UpdateChartRequest) error {
 	if req.SongID <= 0 {
 		return &UpstreamError{Code: "invalid_song_id", Message: "invalid songId"}
 	}
 	desc := strings.TrimSpace(req.Description)
 	tags := strings.TrimSpace(req.Tags)
-	if len(desc) > 4000 {
+	if utf8.RuneCountInString(desc) > 4000 {
 		return &UpstreamError{Code: "invalid_description", Message: "description exceeds 4000 chars"}
 	}
-	if len(tags) > 200 {
+	if utf8.RuneCountInString(tags) > 200 {
 		return &UpstreamError{Code: "invalid_tags", Message: "tags exceed 200 chars"}
 	}
-	if req.DLC < 0 || req.DLC > 3 {
+	if req.DLC < 0 {
 		return &UpstreamError{Code: "invalid_dlc", Message: "invalid DLC"}
 	}
-	if req.PublicationStatus < 0 || req.PublicationStatus > 2 {
+	if req.PublicationStatus < 0 {
 		return &UpstreamError{Code: "invalid_publication", Message: "invalid publication status"}
 	}
 
 	return c.sess.WriteQueue().Do(ctx, func(qCtx context.Context) error {
-		ident, err := c.sess.CurrentIdentity()
-		if err != nil {
+		if _, err := c.sess.CurrentIdentity(); err != nil {
 			return err
-		}
-		owned, err := c.listUserChartIDs(qCtx, ident.UserID)
-		if err != nil {
-			return err
-		}
-		if !owned[req.SongID] {
-			return &UpstreamError{Code: "chart_not_found", Message: "chart not owned by current user"}
 		}
 		updatePath := fmt.Sprintf("/song/%d/update", req.SongID)
-		_, _, formHTML, err := c.sess.DoRequest(qCtx, http.MethodGet, updatePath, "", nil, 30*time.Second)
+		getCode, getURL, formHTML, err := c.sess.DoRequest(qCtx, http.MethodGet, updatePath, "", nil, 30*time.Second)
 		if err != nil {
+			return err
+		}
+		if getCode == http.StatusNotFound {
+			return &UpstreamError{Code: "chart_not_found", Message: "chart not found or not owned by current user"}
+		}
+		if err := checkWebHTTPStatus(getCode, updatePath); err != nil {
 			return err
 		}
 		csrf := session.ExtractCSRFToken(formHTML)
 		if csrf == "" {
+			if getURL != nil && strings.TrimRight(getURL.Path, "/") != updatePath {
+				return &UpstreamError{Code: "chart_not_found", Message: "chart not owned by current user"}
+			}
 			return &UpstreamError{Code: "csrf_missing", Message: "missing CSRF token on chart update"}
 		}
+		opts := parseUploadOptionsHTML(formHTML)
+		if err := validateFormOptions(opts, req.DLC, req.PublicationStatus); err != nil {
+			return err
+		}
+
 		var body bytes.Buffer
 		mw := multipart.NewWriter(&body)
 		_ = mw.WriteField("form[tags]", tags)
 		_ = mw.WriteField("form[description]", desc)
 		_ = mw.WriteField("form[dlc]", strconv.Itoa(req.DLC))
 		_ = mw.WriteField("form[publicationStatus]", strconv.Itoa(req.PublicationStatus))
-		explicitVal := ""
+		// Omit form[isExplicit] completely when false (Symfony CheckboxType semantics).
 		if req.IsExplicit {
-			explicitVal = "1"
+			_ = mw.WriteField("form[isExplicit]", "1")
 		}
-		_ = mw.WriteField("form[isExplicit]", explicitVal)
 		_ = mw.WriteField("form[save]", "")
 		_ = mw.WriteField("form[_token]", csrf)
 		_ = mw.Close()
 
-		_, finalURL, _, err := c.sess.DoRequest(qCtx, http.MethodPost, updatePath, mw.FormDataContentType(), &body, UpdateTimeout)
+		// CSRF-bearing POST: never blindly replay stale _token after auto-renew.
+		postCode, finalURL, _, err := c.sess.DoRequestNoAutoRenew(qCtx, http.MethodPost, updatePath, mw.FormDataContentType(), &body, UpdateTimeout)
 		if err != nil {
 			return err
 		}
-		reUpdated := regexp.MustCompile(fmt.Sprintf(`/song/%d(?:[/?#]|$)`, req.SongID))
-		if finalURL == nil || !reUpdated.MatchString(finalURL.Path) {
+		if err := checkWebHTTPStatus(postCode, updatePath); err != nil {
+			return err
+		}
+		if gotID, ok := extractSongIDFromURL(finalURL); !ok || gotID != req.SongID {
 			return &UpstreamError{Code: "update_rejected", Message: "chart update did not redirect to song page"}
 		}
 		return nil
 	})
 }
 
-// DeleteOwnChart deletes an owned chart on SpinShare via GET /song/{id}/delete and verifies removal.
+// DeleteOwnChart deletes an owned chart (including Unlisted/Private charts) on SpinShare
+// via GET /song/{id}/delete without requiring pre-presence in the public user chart list.
 func (c *Client) DeleteOwnChart(ctx context.Context, songID int64) error {
 	if songID <= 0 {
 		return &UpstreamError{Code: "invalid_song_id", Message: "invalid songId"}
@@ -1276,22 +1601,28 @@ func (c *Client) DeleteOwnChart(ctx context.Context, songID int64) error {
 		if err != nil {
 			return err
 		}
-		before, err := c.listUserChartIDs(qCtx, ident.UserID)
+		before, beforeErr := c.listUserChartIDs(qCtx, ident.UserID)
+
+		delPath := fmt.Sprintf("/song/%d/delete", songID)
+		delCode, _, _, err := c.sess.DoRequest(qCtx, http.MethodGet, delPath, "", nil, 30*time.Second)
 		if err != nil {
 			return err
 		}
-		if !before[songID] {
-			return &UpstreamError{Code: "chart_not_found", Message: "chart not owned by current user"}
+		if delCode == http.StatusNotFound {
+			return &UpstreamError{Code: "chart_not_found", Message: "chart not found or not owned by current user"}
 		}
-		if _, _, _, err := c.sess.DoRequest(qCtx, http.MethodGet, fmt.Sprintf("/song/%d/delete", songID), "", nil, 30*time.Second); err != nil {
+		if err := checkWebHTTPStatus(delCode, delPath); err != nil {
 			return err
 		}
-		after, err := c.listUserChartIDs(qCtx, ident.UserID)
-		if err != nil {
-			return err
-		}
-		if after[songID] {
-			return &UpstreamError{Code: "delete_unverified", Message: "chart still exists after delete"}
+		// If the chart was listed publicly before deletion, verify disappearance from public API.
+		if beforeErr == nil && before[songID] {
+			after, err := c.listUserChartIDs(qCtx, ident.UserID)
+			if err != nil {
+				return err
+			}
+			if after[songID] {
+				return &UpstreamError{Code: "delete_unverified", Message: "chart still exists after delete"}
+			}
 		}
 		return nil
 	})
@@ -1302,16 +1633,19 @@ func (c *Client) listUserChartIDs(ctx context.Context, userID int64) (map[int64]
 	if err != nil {
 		return nil, err
 	}
-	var charts []struct {
-		ID int64 `json:"id"`
-	}
-	if err := json.Unmarshal(data, &charts); err != nil {
+	items, err := decodePHPList(data)
+	if err != nil {
 		return nil, err
 	}
-	out := make(map[int64]bool, len(charts))
-	for _, ch := range charts {
-		if ch.ID > 0 {
-			out[ch.ID] = true
+	out := make(map[int64]bool, len(items))
+	for _, item := range items {
+		var ch struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if json.Unmarshal(item, &ch) == nil {
+			if id := parseFlexInt64(ch.ID); id > 0 {
+				out[id] = true
+			}
 		}
 	}
 	return out, nil

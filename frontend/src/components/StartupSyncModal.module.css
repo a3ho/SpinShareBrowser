@@ -3,15 +3,18 @@
     position: fixed;
     inset: 0;
     background: #07080bc8;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 20px;
-    z-index: calc(var(--z-modal) + 10);
+    z-index: var(--z-modal-blocking);
   }
 
   .card {
-    width: min(460px, 100%);
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: calc(var(--z-modal-blocking) + 1);
+    width: min(460px, calc(100vw - 40px));
+    max-height: calc(100dvh - 40px);
+    overflow-y: auto;
     background: var(--surface-sync);
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-dialog);

@@ -15,6 +15,7 @@ export const zhCN: Record<MessageKey, string> = {
   'window.maximize': '最大化窗口',
   'window.restore': '还原窗口',
   'window.close': '关闭窗口',
+  'dialog.close': '关闭对话框',
 
   // Topbar & Account
   'nav.settings': '设置',
@@ -35,6 +36,7 @@ export const zhCN: Record<MessageKey, string> = {
   'account.notSignedInError': '请先登录 SpinShare 账号',
   'account.autoRenewOn': '已开启自动续签',
   'account.sessionOnly': '仅 7 天会话',
+  'account.errSignOutFailed': '退出登录失败，请稍后重试',
 
   // Sign-in Onboarding & Modal
   'auth.onboardingTitle': '登录 SpinShare',
@@ -309,6 +311,7 @@ export const zhCN: Record<MessageKey, string> = {
   'playlists.createButton': '创建歌单',
   'playlists.creating': '正在创建…',
   'playlists.empty': '还没有歌单',
+  'playlists.loading': '正在加载歌单…',
   'playlists.songCount': '{count} 首歌曲',
   'playlists.view': '查看',
   'playlists.syncToGame': '同步到游戏',
@@ -321,6 +324,7 @@ export const zhCN: Record<MessageKey, string> = {
   'playlists.syncDLCNote': '其中 {count} 首谱面需要 DLC',
   'playlists.syncStart': '开始同步',
   'playlists.syncStop': '停止同步',
+  'playlists.stopping': '正在等待当前谱面完成后停止…',
   'playlists.syncProgress': '正在安装第 {done} / {total} 首…',
   'playlists.syncDone': '同步完成（成功 {installed} 首，失败 {failed} 首）',
   'playlists.errActionFailed': '歌单操作失败，请稍后重试',
@@ -363,6 +367,8 @@ export const zhCN: Record<MessageKey, string> = {
   'upload.tags': '标签（英文逗号分隔）',
   'upload.dlc': '所需 DLC',
   'upload.publication': '可见性',
+  'upload.optNone': '无',
+  'upload.optPublic': '公开',
   'upload.explicit': '内容含敏感标记',
   'upload.submit': '上传谱面',
   'upload.uploading': '正在上传…',
@@ -406,6 +412,7 @@ export const zhCN: Record<MessageKey, string> = {
   'dock.more': '另有 {count} 项',
 
   // Footer
+  'footer.linksAria': 'SpinShare 相关链接',
   'footer.website': 'SpinShare 官网',
   'footer.client': '官方客户端',
   'footer.community': '社区 Discord',

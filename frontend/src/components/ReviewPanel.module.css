@@ -152,6 +152,15 @@
     font-weight: var(--weight-semibold);
   }
 
+  .deleteReviewBtn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .composeError {
+    margin-top: 8px;
+  }
+
   .composeForm {
     display: flex;
     flex-direction: column;

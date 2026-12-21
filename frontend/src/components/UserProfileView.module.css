@@ -177,8 +177,13 @@
     text-align: left;
   }
 
-  .reviewRowBtn:hover {
+  .reviewRowBtn:hover:not(:disabled) {
     background: var(--card-hover);
+  }
+
+  .reviewRowBtn:disabled {
+    cursor: default;
+    opacity: 0.72;
   }
 
   .reviewRowTop {

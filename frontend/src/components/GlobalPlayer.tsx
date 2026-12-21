@@ -59,9 +59,21 @@ export const GlobalPlayer: React.FC<GlobalPlayerProps> = ({ modalOpen = false })
   const volHoverPopRef = useRef(false);
   const volFocusInsideRef = useRef(false);
   const volCloseTimer = useRef<number | null>(null);
-  const volBtnRef = useRef<HTMLButtonElement>(null);
+  const volBtnRef = useRef<HTMLButtonElement | null>(null);
   const volSliderRef = useRef<HTMLDivElement>(null);
-  const volPopRef = useRef<HTMLDivElement>(null);
+  const volPopRef = useRef<HTMLDivElement | null>(null);
+  const [volBtnEl, setVolBtnEl] = useState<HTMLButtonElement | null>(null);
+  const [volPopEl, setVolPopEl] = useState<HTMLDivElement | null>(null);
+
+  const attachVolBtnRef = useCallback((el: HTMLButtonElement | null) => {
+    volBtnRef.current = el;
+    setVolBtnEl(el);
+  }, []);
+
+  const attachVolPopRef = useCallback((el: HTMLDivElement | null) => {
+    volPopRef.current = el;
+    setVolPopEl(el);
+  }, []);
 
   // Progress bar stepless pointer-capture scrubbing state
   const [scrubTime, setScrubTime] = useState<number | null>(null);
@@ -229,6 +241,30 @@ export const GlobalPlayer: React.FC<GlobalPlayerProps> = ({ modalOpen = false })
     };
   }, [isScrubbing, seekTo]);
 
+  // Native non-passive wheel listeners on volume trigger & popover so scrolling never leaks to main page.
+  useEffect(() => {
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const cur = usePlayerStore.getState().volume;
+      const step = e.deltaY < 0 ? 0.05 : -0.05;
+      const next = Math.max(0, Math.min(1, Math.round((cur + step) * 20) / 20));
+      usePlayerStore.getState().setVolume(next, false);
+    };
+    const targets = ([volBtnEl, volPopEl] as Array<HTMLElement | null>).filter(
+      (el): el is HTMLElement => el !== null,
+    );
+    for (const el of targets) {
+      el.addEventListener('wheel', onWheel, { passive: false });
+    }
+    return () => {
+      for (const el of targets) {
+        el.removeEventListener('wheel', onWheel);
+      }
+    };
+  }, [volBtnEl, volPopEl]);
+
   if (!track) return null;
 
   const displayedTime = scrubTime !== null ? scrubTime : currentTime;
@@ -243,14 +279,6 @@ export const GlobalPlayer: React.FC<GlobalPlayerProps> = ({ modalOpen = false })
       : errorCode === 'preview_lookup_failed'
         ? { short: t('player.errLookupShort'), detail: t('player.errLookupDetail') }
         : { short: t('player.errUnavailableShort'), detail: t('player.errUnavailableDetail') };
-
-  const handleVolumeWheel = (e: React.WheelEvent) => {
-    if (e.ctrlKey) return;
-    e.preventDefault();
-    const step = e.deltaY < 0 ? 0.05 : -0.05;
-    const next = Math.max(0, Math.min(1, Math.round((volume + step) * 20) / 20));
-    setVolume(next, false);
-  };
 
   // --- Stepless pointer-capture volume drag ---
   const handleVolumePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -471,7 +499,6 @@ export const GlobalPlayer: React.FC<GlobalPlayerProps> = ({ modalOpen = false })
                 onPointerMove={handleProgressPointerMove}
                 onPointerUp={(e) => finishProgressDrag(e, true)}
                 onPointerCancel={(e) => finishProgressDrag(e, false)}
-                onLostPointerCapture={(e) => finishProgressDrag(e, true)}
                 onKeyDown={handleProgressKeyDown}
               >
                 <div className={styles.sliderTrack}>
@@ -480,7 +507,7 @@ export const GlobalPlayer: React.FC<GlobalPlayerProps> = ({ modalOpen = false })
                 </div>
               </div>
 
-              <span className={`${styles.time} tabular-nums`}>{formatClock(duration)}</span>
+              <span className={`${styles.time} ${styles.timeTotal} tabular-nums`}>{formatClock(duration)}</span>
 
               <Popover.Root
                 open={volOpen}
@@ -491,7 +518,7 @@ export const GlobalPlayer: React.FC<GlobalPlayerProps> = ({ modalOpen = false })
               >
                 <Popover.Anchor asChild>
                   <button
-                    ref={volBtnRef}
+                    ref={attachVolBtnRef}
                     type="button"
                     className={styles.volumeBtn}
                     data-volume={volState}
@@ -528,7 +555,6 @@ export const GlobalPlayer: React.FC<GlobalPlayerProps> = ({ modalOpen = false })
                       volFocusInsideRef.current = false;
                       scheduleVolClose(180);
                     }}
-                    onWheel={handleVolumeWheel}
                   >
                     {volState === 'mute' ? (
                       <IconVolumeMute size={16} />
@@ -541,7 +567,7 @@ export const GlobalPlayer: React.FC<GlobalPlayerProps> = ({ modalOpen = false })
                 </Popover.Anchor>
                 <Popover.Portal>
                   <Popover.Content
-                    ref={volPopRef}
+                    ref={attachVolPopRef}
                     side="bottom"
                     align="end"
                     sideOffset={6}
@@ -587,7 +613,6 @@ export const GlobalPlayer: React.FC<GlobalPlayerProps> = ({ modalOpen = false })
                       volFocusInsideRef.current = false;
                       scheduleVolClose(180);
                     }}
-                    onWheel={handleVolumeWheel}
                   >
                     <div
                       ref={volSliderRef}
@@ -605,7 +630,6 @@ export const GlobalPlayer: React.FC<GlobalPlayerProps> = ({ modalOpen = false })
                       onPointerMove={handleVolumePointerMove}
                       onPointerUp={finishVolumeDrag}
                       onPointerCancel={finishVolumeDrag}
-                      onLostPointerCapture={finishVolumeDrag}
                       onKeyDown={handleVolumeKeyDown}
                     >
                       <div className={styles.sliderTrack}>

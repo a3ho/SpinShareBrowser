@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import type { ChartItem } from '../lib/chartModel';
 import { useT } from '../stores/appStore';
@@ -28,6 +28,7 @@ export const ChartList: React.FC<ChartListProps> = ({ charts }) => {
   const [narrowPager, setNarrowPager] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 900 : false,
   );
+  const [scrollMargin, setScrollMargin] = useState(0);
   const listContainerRef = useRef<HTMLDivElement>(null);
   const resultsStartRef = useRef<HTMLDivElement>(null);
 
@@ -36,6 +37,38 @@ export const ChartList: React.FC<ChartListProps> = ({ charts }) => {
     window.addEventListener('resize', onResize, { passive: true });
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  const hasResults = charts.length > 0;
+  useLayoutEffect(() => {
+    if (!hasResults) return;
+    const updateMargin = () => {
+      const top = listContainerRef.current?.offsetTop ?? 0;
+      setScrollMargin((prev) => (prev === top ? prev : top));
+    };
+    updateMargin();
+    window.addEventListener('resize', updateMargin, { passive: true });
+    if (typeof ResizeObserver === 'undefined') {
+      return () => window.removeEventListener('resize', updateMargin);
+    }
+    const ro = new ResizeObserver(updateMargin);
+    const mainEl = listContainerRef.current?.closest('main') ?? document.body;
+    ro.observe(mainEl);
+    if (resultsStartRef.current) {
+      ro.observe(resultsStartRef.current);
+      const parent = resultsStartRef.current.parentElement;
+      if (parent) {
+        for (const child of Array.from(parent.children)) {
+          if (child !== resultsStartRef.current) {
+            ro.observe(child);
+          }
+        }
+      }
+    }
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateMargin);
+    };
+  }, [hasResults]);
 
   const isUnlimited = pageSize === 'all';
   const totalPages = isUnlimited ? 1 : Math.max(1, Math.ceil(charts.length / pageSize));
@@ -58,7 +91,8 @@ export const ChartList: React.FC<ChartListProps> = ({ charts }) => {
     count: displayedCharts.length,
     estimateSize: () => 230,
     overscan: 5,
-    scrollMargin: listContainerRef.current?.offsetTop ?? 0,
+    scrollMargin,
+    getItemKey: (index) => displayedCharts[index]?.id ?? index,
   });
 
   const pageSizeOptions: ChoiceOption[] = [
@@ -114,7 +148,6 @@ export const ChartList: React.FC<ChartListProps> = ({ charts }) => {
 
   const renderPager = (position: 'top' | 'bottom') => {
     if (position === 'bottom' && !showFullPager) return null;
-    if (position === 'top' && !isUnlimited && !showFullPager) return null;
 
     return (
       <nav className={styles.pager} aria-label={t('pager.perPage')}>

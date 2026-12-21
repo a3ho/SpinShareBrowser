@@ -15,7 +15,7 @@ export function Footer() {
 
   return (
     <footer className={styles.footer}>
-      <nav className={styles.links} aria-label="SpinShare links">
+      <nav className={styles.links} aria-label={t('footer.linksAria')}>
         {LINKS.map((link) => (
           <a
             key={link.url}
@@ -32,12 +32,14 @@ export function Footer() {
         ))}
       </nav>
 
-      {targetDir && (
-        <div className={styles.dirWrap}>
-          <span className={styles.dirLabel}>{t('footer.directoryLabel')}:</span>
-          <span className={styles.dirPath}>{targetDir}</span>
-        </div>
-      )}
+      <div className={styles.dirWrap}>
+        {targetDir && (
+          <>
+            <span className={styles.dirLabel}>{t('footer.directoryLabel')}:</span>
+            <span className={styles.dirPath}>{targetDir}</span>
+          </>
+        )}
+      </div>
 
       <div className={styles.credit}>{t('developer.credit')}</div>
     </footer>

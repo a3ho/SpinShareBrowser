@@ -17,10 +17,17 @@ import (
 )
 
 const (
-	BaselineFileName   = "update-baseline.json"
-	MaxBaselineEntries = 4096
-	MaxBaselineBytes   = 1024 * 1024
+	BaselineFileName      = "update-baseline.json"
+	BaselineSchemaVersion = 2
+	MaxBaselineEntries    = 32768
+	MaxBaselineBytes      = 8 * 1024 * 1024
+	MaxBaselineTargets    = 64
 )
+
+type baselineDoc struct {
+	SchemaVersion int                          `json:"schemaVersion"`
+	Targets       map[string]map[string]string `json:"targets"`
+}
 
 var (
 	reRef = regexp.MustCompile(`^spinshare_[a-f0-9]{1,64}$`)
@@ -50,6 +57,7 @@ type Service struct {
 	cfg     *config.Store
 	catalog *catalog.Store
 	inst    *installer.Manager
+	pending bool
 }
 
 // NewService creates an AutoUpdate service wired to config, catalog, and installer.
@@ -57,46 +65,174 @@ func NewService(cfg *config.Store, cat *catalog.Store, inst *installer.Manager) 
 	return &Service{cfg: cfg, catalog: cat, inst: inst}
 }
 
-// LoadBaseline reads and validates <stateDir>/update-baseline.json.
-// Corrupt, oversized, or missing files fall back safely to an empty baseline map.
-func LoadBaseline(stateDir string) map[string]string {
-	path := filepath.Join(stateDir, BaselineFileName)
-	raw, err := fsguard.ReadSafeRegularFile(path, MaxBaselineBytes)
-	if err != nil {
-		return make(map[string]string)
+func normalizeTargetKey(targetDir string) string {
+	cleaned := filepath.Clean(strings.TrimSpace(targetDir))
+	return strings.ToLower(cleaned)
+}
+
+func sanitizeBaselineMap(in map[string]string) map[string]string {
+	clean := make(map[string]string, len(in))
+	if len(in) == 0 {
+		return clean
 	}
-	var parsed map[string]string
-	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed) > MaxBaselineEntries {
-		return make(map[string]string)
+	keys := make([]string, 0, len(in))
+	for k := range in {
+		keys = append(keys, k)
 	}
-	clean := make(map[string]string, len(parsed))
-	for k, v := range parsed {
-		if reRef.MatchString(k) && reMD5.MatchString(v) {
-			clean[k] = v
+	sort.Strings(keys)
+	for _, k := range keys {
+		kLow := strings.ToLower(k)
+		vLow := strings.ToLower(in[k])
+		if reRef.MatchString(kLow) && reMD5.MatchString(vLow) && len(clean) < MaxBaselineEntries {
+			clean[kLow] = vLow
 		}
 	}
 	return clean
 }
 
-// SaveBaseline atomically persists update-baseline.json.
-func SaveBaseline(stateDir, tempDir string, baseline map[string]string) error {
-	clean := make(map[string]string, len(baseline))
-	for k, v := range baseline {
-		kLow := strings.ToLower(k)
-		vLow := strings.ToLower(v)
-		if reRef.MatchString(kLow) && reMD5.MatchString(vLow) && len(clean) < MaxBaselineEntries {
-			clean[kLow] = vLow
+func loadBaselineDoc(stateDir string) (doc baselineDoc, legacy map[string]string, isV2 bool, err error) {
+	path := filepath.Join(stateDir, BaselineFileName)
+	raw, err := fsguard.ReadSafeRegularFile(path, MaxBaselineBytes)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return baselineDoc{
+				SchemaVersion: BaselineSchemaVersion,
+				Targets:       make(map[string]map[string]string),
+			}, nil, true, nil
+		}
+		// Never disguise I/O, permission, lock, or safety errors as an empty baseline.
+		return baselineDoc{}, nil, false, err
+	}
+
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return baselineDoc{}, nil, false, err
+	}
+	if _, hasSchema := top["schemaVersion"]; hasSchema {
+		var parsed baselineDoc
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return baselineDoc{}, nil, false, err
+		}
+		if parsed.SchemaVersion != BaselineSchemaVersion || parsed.Targets == nil {
+			return baselineDoc{}, nil, false, errors.New("invalid update-baseline schema")
+		}
+		cleanTargets := make(map[string]map[string]string, len(parsed.Targets))
+		for tKey, entries := range parsed.Targets {
+			normKey := normalizeTargetKey(tKey)
+			if normKey == "" {
+				continue
+			}
+			cleanTargets[normKey] = sanitizeBaselineMap(entries)
+		}
+		return baselineDoc{SchemaVersion: BaselineSchemaVersion, Targets: cleanTargets}, nil, true, nil
+	}
+
+	var flat map[string]string
+	if err := json.Unmarshal(raw, &flat); err != nil {
+		return baselineDoc{}, nil, false, err
+	}
+	if len(flat) > MaxBaselineEntries {
+		return baselineDoc{}, nil, false, errors.New("update-baseline exceeds entry limit")
+	}
+	return baselineDoc{}, sanitizeBaselineMap(flat), false, nil
+}
+
+// LoadBaseline reads and validates <stateDir>/update-baseline.json.
+// Only os.ErrNotExist is treated as an empty baseline; I/O, lock, or parse errors are returned
+// directly so callers never overwrite update-baseline.json on transient failures.
+func LoadBaseline(stateDir string) (map[string]string, error) {
+	doc, legacy, isV2, err := loadBaselineDoc(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	if !isV2 {
+		return legacy, nil
+	}
+	merged := make(map[string]string)
+	tKeys := make([]string, 0, len(doc.Targets))
+	for k := range doc.Targets {
+		tKeys = append(tKeys, k)
+	}
+	sort.Strings(tKeys)
+	for _, tk := range tKeys {
+		for ref, h := range doc.Targets[tk] {
+			merged[ref] = h
 		}
 	}
+	return merged, nil
+}
+
+// LoadBaselineForTarget reads the baseline partition for targetDir from <stateDir>/update-baseline.json,
+// transparently migrating legacy flat v1 baselines and returning an error on non-ErrNotExist failures.
+func LoadBaselineForTarget(stateDir, targetDir string) (map[string]string, error) {
+	doc, legacy, isV2, err := loadBaselineDoc(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	if !isV2 {
+		out := make(map[string]string, len(legacy))
+		for k, v := range legacy {
+			out[k] = v
+		}
+		return out, nil
+	}
+	key := normalizeTargetKey(targetDir)
+	part := doc.Targets[key]
+	out := make(map[string]string, len(part))
+	for k, v := range part {
+		out[k] = v
+	}
+	return out, nil
+}
+
+// SaveBaseline atomically persists a legacy-compatible flat update-baseline.json.
+func SaveBaseline(stateDir, tempDir string, baseline map[string]string) error {
+	clean := sanitizeBaselineMap(baseline)
 	raw, err := fsguard.MarshalCompactJSON(clean)
 	if err != nil {
 		return err
+	}
+	if len(raw) > MaxBaselineBytes {
+		return errors.New("update-baseline exceeds size limit")
+	}
+	return fsguard.AtomicWriteFile(filepath.Join(stateDir, BaselineFileName), raw, tempDir)
+}
+
+// SaveBaselineForTarget atomically persists the partitioned baseline for targetDir without
+// disturbing other targetDir partitions and without overwriting on existing file I/O errors.
+func SaveBaselineForTarget(stateDir, tempDir, targetDir string, baseline map[string]string) error {
+	doc, _, isV2, err := loadBaselineDoc(stateDir)
+	if err != nil {
+		return err
+	}
+	if !isV2 || doc.Targets == nil {
+		doc = baselineDoc{
+			SchemaVersion: BaselineSchemaVersion,
+			Targets:       make(map[string]map[string]string),
+		}
+	}
+	key := normalizeTargetKey(targetDir)
+	clean := sanitizeBaselineMap(baseline)
+	if len(clean) == 0 {
+		delete(doc.Targets, key)
+	} else {
+		doc.Targets[key] = clean
+	}
+	if len(doc.Targets) > MaxBaselineTargets {
+		return errors.New("update-baseline exceeds target directory partition limit")
+	}
+	raw, err := fsguard.MarshalCompactJSON(doc)
+	if err != nil {
+		return err
+	}
+	if len(raw) > MaxBaselineBytes {
+		return errors.New("update-baseline exceeds size limit")
 	}
 	return fsguard.AtomicWriteFile(filepath.Join(stateDir, BaselineFileName), raw, tempDir)
 }
 
 // RecordInstalled records the exact installed .srtb MD5 for fileReference in update-baseline.json
-// so future upstream updates to this unmodified chart can be auto-updated safely.
+// scoped to the current target directory so future upstream updates can be auto-updated safely.
 func (s *Service) RecordInstalled(fileReference, md5Hash string) error {
 	ref := strings.ToLower(fileReference)
 	h := strings.ToLower(md5Hash)
@@ -105,9 +241,34 @@ func (s *Service) RecordInstalled(fileReference, md5Hash string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	base := LoadBaseline(s.cfg.StateDir())
+	targetDir := s.cfg.TargetDir()
+	base, err := LoadBaselineForTarget(s.cfg.StateDir(), targetDir)
+	if err != nil {
+		return err
+	}
 	base[ref] = h
-	return SaveBaseline(s.cfg.StateDir(), s.cfg.TempDir(), base)
+	return SaveBaselineForTarget(s.cfg.StateDir(), s.cfg.TempDir(), targetDir, base)
+}
+
+// RemoveBaseline removes fileReference from the current target directory's baseline
+// (called after deleting a local chart so a later manual install is not misclassified).
+func (s *Service) RemoveBaseline(fileReference string) error {
+	ref := strings.ToLower(strings.TrimSpace(fileReference))
+	if !reRef.MatchString(ref) {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	targetDir := s.cfg.TargetDir()
+	base, err := LoadBaselineForTarget(s.cfg.StateDir(), targetDir)
+	if err != nil {
+		return err
+	}
+	if _, exists := base[ref]; !exists {
+		return nil
+	}
+	delete(base, ref)
+	return SaveBaselineForTarget(s.cfg.StateDir(), s.cfg.TempDir(), targetDir, base)
 }
 
 // Plan computes which installed charts can be safely auto-updated.
@@ -117,16 +278,15 @@ func (s *Service) RecordInstalled(fileReference, md5Hash string) error {
 //   - local != catalog && baseline[ref] != "" && baseline[ref] != local: locally edited -> PROTECT (never touch).
 //   - local != catalog && baseline[ref] == "": first-seen unmatched file -> PROTECT BY DEFAULT (never overwrite!).
 //   - installed ref missing from catalog (removed upstream): never delete, keep existing baseline.
+//   - baseline entries absent from installed (deleted locally) are always pruned.
 func Plan(installed map[string]string, cat map[string]catalog.ChartSummary, baseline map[string]string) PlanResult {
 	next := make(map[string]string, len(baseline))
 	var toUpdate []catalog.ChartSummary
 	var protected []string
 
-	// Retain baselines for charts still installed OR still in catalog.
+	// Retain baselines ONLY for charts still present locally.
 	for ref, baseHash := range baseline {
-		_, inLocal := installed[ref]
-		_, inCat := cat[ref]
-		if inLocal || inCat {
+		if _, inLocal := installed[ref]; inLocal {
 			next[ref] = baseHash
 		}
 	}
@@ -167,24 +327,41 @@ func Plan(installed map[string]string, cat map[string]catalog.ChartSummary, base
 // Run executes one auto-update pass if enabled, confirmed, and idle.
 // Always passes the current settingsRevision to installer.Manager.Submit.
 func (s *Service) Run() RunResult {
-	cfg := s.cfg.Snapshot()
-	if !cfg.AutoUpdateCharts {
-		return RunResult{Enabled: false}
-	}
-	if !cfg.InstallDirectoryConfirmed {
-		return RunResult{Enabled: true, Deferred: true}
-	}
+	return s.run(false)
+}
 
+// RunIfPending executes an auto-update pass only if a prior Run was deferred
+// (installer busy / unconfirmed) or truncated by queue capacity (queue_full).
+func (s *Service) RunIfPending() RunResult {
+	return s.run(true)
+}
+
+func (s *Service) run(onlyIfPending bool) RunResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	cfg := s.cfg.Snapshot()
+	if !cfg.AutoUpdateCharts {
+		s.pending = false
+		return RunResult{Enabled: false}
+	}
+	if onlyIfPending && !s.pending {
+		return RunResult{Enabled: true}
+	}
+	if !cfg.InstallDirectoryConfirmed {
+		s.pending = true
+		return RunResult{Enabled: true, Deferred: true}
+	}
+
 	if s.inst.ActiveCount() > 0 {
+		s.pending = true
 		return RunResult{Enabled: true, Deferred: true}
 	}
 	rev := s.cfg.Revision()
 	idx, err := s.inst.IndexInstallations(rev)
 	if err != nil {
 		if errors.Is(err, config.ErrSettingsChanged) || installer.ErrorCode(err) == "installer_busy" {
+			s.pending = true
 			return RunResult{Enabled: true, Deferred: true}
 		}
 		return RunResult{Enabled: true, Error: err.Error()}
@@ -194,11 +371,15 @@ func (s *Service) Run() RunResult {
 	for _, item := range idx.Installations {
 		installed[strings.ToLower(item.FileReference)] = strings.ToLower(item.UpdateHash)
 	}
+	targetDir := s.cfg.TargetDir()
 	catSummaries := s.catalog.Summaries()
-	baseline := LoadBaseline(s.cfg.StateDir())
+	baseline, err := LoadBaselineForTarget(s.cfg.StateDir(), targetDir)
+	if err != nil {
+		return RunResult{Enabled: true, Error: err.Error()}
+	}
 	plan := Plan(installed, catSummaries, baseline)
 
-	if err := SaveBaseline(s.cfg.StateDir(), s.cfg.TempDir(), plan.NextBaseline); err != nil {
+	if err := SaveBaselineForTarget(s.cfg.StateDir(), s.cfg.TempDir(), targetDir, plan.NextBaseline); err != nil {
 		return RunResult{Enabled: true, Protected: len(plan.ProtectedLocal), Error: err.Error()}
 	}
 
@@ -206,26 +387,70 @@ func (s *Service) Run() RunResult {
 		Enabled:   true,
 		Protected: len(plan.ProtectedLocal),
 	}
+	truncated := false
 	for _, cs := range plan.ToUpdate {
 		reqID, err := fsguard.RandomHex(16)
 		if err != nil {
 			break
 		}
 		if _, err := s.inst.Submit(cs.ID, cs.Title, reqID, rev); err != nil {
+			code := installer.ErrorCode(err)
+			if code == "queue_full" || code == "deletion_active" || code == "settings_changed" || code == "directory_confirmation_required" {
+				truncated = true
+			}
 			break
 		}
 		res.Updated++
 		res.QueuedIDs = append(res.QueuedIDs, cs.ID)
 	}
+	s.pending = truncated
+	if truncated {
+		res.Deferred = true
+	}
 	return res
 }
 
-// ValidateBaselineFile checks that path (if present) is a valid update-baseline.json (used by maintenance cleanup).
+// ValidateBaselineFile checks that path (if present) is a valid v1 flat or v2 target-partitioned
+// update-baseline.json (used by maintenance cleanup).
 func ValidateBaselineFile(path string) error {
 	raw, err := fsguard.ReadSafeRegularFile(path, MaxBaselineBytes)
 	if err != nil {
 		return err
 	}
+	var top map[string]json.RawMessage
+	if err := fsguard.DecodeStrictJSON(raw, &top); err != nil {
+		return err
+	}
+	if _, hasSchema := top["schemaVersion"]; hasSchema {
+		if len(top) != 2 {
+			return errors.New("unexpected fields in v2 update-baseline.json")
+		}
+		var doc baselineDoc
+		if err := fsguard.DecodeStrictJSON(raw, &doc); err != nil {
+			return err
+		}
+		if doc.SchemaVersion != BaselineSchemaVersion || doc.Targets == nil {
+			return errors.New("invalid v2 update-baseline.json schema")
+		}
+		if len(doc.Targets) > MaxBaselineTargets {
+			return errors.New("update-baseline exceeds target partition limit")
+		}
+		for targetKey, entries := range doc.Targets {
+			if strings.TrimSpace(targetKey) == "" {
+				return errors.New("empty target key in update-baseline.json")
+			}
+			if len(entries) > MaxBaselineEntries {
+				return errors.New("update-baseline partition exceeds entry limit")
+			}
+			for k, v := range entries {
+				if !reRef.MatchString(k) || !reMD5.MatchString(v) {
+					return errors.New("invalid entry in update-baseline.json")
+				}
+			}
+		}
+		return nil
+	}
+
 	var obj map[string]string
 	if err := fsguard.DecodeStrictJSON(raw, &obj); err != nil {
 		return err

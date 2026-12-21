@@ -26,6 +26,8 @@ export const NotificationsPopover: React.FC = () => {
   const clearAllNotifications = useSessionStore((s) => s.clearAllNotifications);
 
   const [open, setOpen] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
+  const [clearingIds, setClearingIds] = useState<Record<number, boolean>>({});
 
   const refreshNow = (silent: boolean) => {
     void loadNotifications({ silent, notifyOnIncrease: false }).then(() => {
@@ -93,12 +95,17 @@ export const NotificationsPopover: React.FC = () => {
                 <button
                   type="button"
                   className={styles.clearAllBtn}
-                  onClick={() =>
-                    void clearAllNotifications().catch((err: unknown) => {
-                      if (extractUpstreamErrorCode(err) === 'session_expired') setOpen(false);
-                      handleUpstreamError(err, locale, 'notifications.error');
-                    })
-                  }
+                  disabled={clearingAll}
+                  onClick={() => {
+                    if (clearingAll) return;
+                    setClearingAll(true);
+                    void clearAllNotifications()
+                      .catch((err: unknown) => {
+                        if (extractUpstreamErrorCode(err) === 'session_expired') setOpen(false);
+                        handleUpstreamError(err, locale, 'notifications.error');
+                      })
+                      .finally(() => setClearingAll(false));
+                  }}
                 >
                   {t('notifications.clearAll')}
                 </button>
@@ -107,7 +114,9 @@ export const NotificationsPopover: React.FC = () => {
           </div>
 
           <div className={styles.list}>
-            {loading && <p className={styles.stateText}>{t('notifications.loading')}</p>}
+            {loading && notifications.length === 0 && (
+              <p className={styles.stateText}>{t('notifications.loading')}</p>
+            )}
             {error && <p className={styles.errorText}>{t('notifications.error')}</p>}
             {!loading && !error && notifications.length === 0 && (
               <p className={styles.stateText}>{t('notifications.empty')}</p>
@@ -116,6 +125,7 @@ export const NotificationsPopover: React.FC = () => {
               const iconUrl = sanitizeCoverURL(item.icon);
               const refMatch = item.icon ? item.icon.match(NOTIF_REF_RE) : null;
               const linkedChart = refMatch ? byRef[refMatch[1].toLowerCase()] : undefined;
+              const isClearing = clearingAll || Boolean(clearingIds[item.id]);
 
               return (
                 <div key={item.id} className={styles.item}>
@@ -143,12 +153,23 @@ export const NotificationsPopover: React.FC = () => {
                     type="button"
                     className={styles.dismissBtn}
                     aria-label={t('notifications.clearOne')}
-                    onClick={() =>
-                      void clearNotification(item.id).catch((err: unknown) => {
-                        if (extractUpstreamErrorCode(err) === 'session_expired') setOpen(false);
-                        handleUpstreamError(err, locale, 'notifications.error');
-                      })
-                    }
+                    disabled={isClearing}
+                    onClick={() => {
+                      if (isClearing) return;
+                      setClearingIds((prev) => ({ ...prev, [item.id]: true }));
+                      void clearNotification(item.id)
+                        .catch((err: unknown) => {
+                          if (extractUpstreamErrorCode(err) === 'session_expired') setOpen(false);
+                          handleUpstreamError(err, locale, 'notifications.error');
+                        })
+                        .finally(() => {
+                          setClearingIds((prev) => {
+                            const next = { ...prev };
+                            delete next[item.id];
+                            return next;
+                          });
+                        });
+                    }}
                   >
                     <IconClose size={13} />
                   </button>

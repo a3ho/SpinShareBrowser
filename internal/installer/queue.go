@@ -67,21 +67,31 @@ type Manager struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	// Mutex protecting queue state; NEVER held during network or disk I/O.
-	mu               sync.Mutex
-	exiting          bool
-	deleting         bool
-	jobs             map[string]*jobRecord // jobID -> record
-	jobOrder         []string              // FIFO insertion order
-	activeBySong     map[int64]string      // songID -> active jobID
-	requestToJob     map[string]string     // requestId -> jobID
-	acceptedRequests map[string]int64      // requestId -> songID (bounded 65536)
-	acceptedOrder    []string
+	// Lock ordering hierarchy (acyclic): deleteMu -> fsMu -> mu.
+	// fsMu serializes directory-mutating 2PC transactions (InstallZipArchive, DeleteExactChart,
+	// RecoverInstallation) under write lock while allowing concurrent read-only checks/indexing under read lock.
+	deleteMu sync.Mutex
+	fsMu     sync.RWMutex
 
+	// Mutex protecting queue state; NEVER held during network or disk I/O or callbacks.
+	mu                sync.Mutex
+	exiting           bool
+	deleting          bool
+	seq               uint64
+	eventQueue        []JobSnapshot
+	flushingEvents    bool
+	jobs              map[string]*jobRecord // jobID -> record
+	jobOrder          []string              // FIFO insertion order
+	activeBySong      map[int64]string      // songID -> active jobID
+	requestToJob      map[string]string     // requestId -> jobID
+	acceptedRequests  map[string]int64      // requestId -> songID (bounded FIFO)
+	acceptedOrder     []string
+	maxRequestHistory int
+
+	hashCache     *srtbHashCache
 	downloadCh    chan string
 	prefetchSlots chan struct{}
 	installCh     chan readyArchive
-	deleteMu      sync.Mutex
 }
 
 // NewManager creates and starts the background download (2) and serial install (1) workers.
@@ -104,13 +114,15 @@ func NewManager(cfgStore *config.Store, opts ManagerOptions) *Manager {
 		onSuccess:        opts.OnInstallSuccess,
 		ctx:              ctx,
 		cancel:           cancel,
-		jobs:             make(map[string]*jobRecord),
-		activeBySong:     make(map[int64]string),
-		requestToJob:     make(map[string]string),
-		acceptedRequests: make(map[string]int64),
-		downloadCh:       make(chan string, MaxActiveJobs),
-		prefetchSlots:    make(chan struct{}, MaxReadyArchives),
-		installCh:        make(chan readyArchive, MaxReadyArchives),
+		jobs:              make(map[string]*jobRecord),
+		activeBySong:      make(map[int64]string),
+		requestToJob:      make(map[string]string),
+		acceptedRequests:  make(map[string]int64),
+		maxRequestHistory: MaxRequestHistory,
+		hashCache:         newSRTBHashCache(IndexMaxEntries * 2),
+		downloadCh:        make(chan string, MaxActiveJobs),
+		prefetchSlots:     make(chan struct{}, MaxReadyArchives),
+		installCh:         make(chan readyArchive, MaxReadyArchives),
 	}
 	if opts.HTTPClient != nil {
 		m.httpClient = opts.HTTPClient
@@ -180,11 +192,27 @@ func (m *Manager) validateDownloadURL(u *url.URL) error {
 	return nil
 }
 
-// Close stops accepting new jobs and waits for all in-flight jobs to complete gracefully.
+// Close stops accepting new jobs, waits for workers, and drains any unconsumed staged archives.
 func (m *Manager) Close() {
 	m.BeginExit()
 	m.cancel()
 	m.wg.Wait()
+	for {
+		select {
+		case item := <-m.installCh:
+			if item.archivePath != "" {
+				_ = os.Remove(item.archivePath)
+			}
+			select {
+			case <-m.prefetchSlots:
+			default:
+			}
+			m.failJob(item.jobID, newErr("shutting_down", "cancelled during exit", nil))
+		default:
+			m.flushEvents()
+			return
+		}
+	}
 }
 
 // BeginExit marks the manager as exiting (no new jobs accepted; active jobs finish normally).
@@ -192,6 +220,28 @@ func (m *Manager) BeginExit() {
 	m.mu.Lock()
 	m.exiting = true
 	m.mu.Unlock()
+}
+
+// TryBeginExitIfIdle atomically verifies that zero install jobs are active and no
+// chart deletion is in progress, transitioning the manager into exiting state if idle.
+// If any job or deletion is active, returns (active >= 1, false) without changing exiting state.
+func (m *Manager) TryBeginExitIfIdle() (active int, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	count := 0
+	for _, r := range m.jobs {
+		if r.snap.State.IsActive() {
+			count++
+		}
+	}
+	if m.deleting {
+		count++
+	}
+	if count > 0 {
+		return count, false
+	}
+	m.exiting = true
+	return 0, true
 }
 
 // ActiveCount returns the number of currently active install jobs plus any active deletion.
@@ -266,35 +316,40 @@ func (m *Manager) Submit(songID int64, title, requestID, settingsRevision string
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 
 	if m.exiting {
+		m.mu.Unlock()
 		return JobSnapshot{}, newErr("shutting_down", "application is exiting", nil)
 	}
 	if m.deleting {
+		m.mu.Unlock()
 		return JobSnapshot{}, newErr("deletion_active", "wait for chart deletion to finish", nil)
 	}
 
 	// Idempotent requestId lookup.
 	if prevSong, seen := m.acceptedRequests[requestID]; seen {
 		if prevSong != songID {
+			m.mu.Unlock()
 			return JobSnapshot{}, newErr("request_conflict", "requestId was already used for another chart", nil)
 		}
 		if jid, ok := m.requestToJob[requestID]; ok {
 			if rec, ok := m.jobs[jid]; ok {
-				return rec.snap, nil
+				snap := rec.snap
+				m.mu.Unlock()
+				return snap, nil
 			}
 		}
+		m.mu.Unlock()
 		return JobSnapshot{}, newErr("request_expired", "previous job result has been evicted", nil)
 	}
 
 	// Deduplicate concurrent submissions for the same active songId.
 	if existingID, active := m.activeBySong[songID]; active {
 		if rec, ok := m.jobs[existingID]; ok && rec.snap.State.IsActive() {
-			if err := m.recordRequestLocked(requestID, songID, existingID); err != nil {
-				return JobSnapshot{}, err
-			}
-			return rec.snap, nil
+			m.recordRequestLocked(requestID, songID, existingID)
+			snap := rec.snap
+			m.mu.Unlock()
+			return snap, nil
 		}
 	}
 
@@ -305,23 +360,25 @@ func (m *Manager) Submit(songID int64, title, requestID, settingsRevision string
 		}
 	}
 	if activeCount >= MaxActiveJobs {
+		m.mu.Unlock()
 		return JobSnapshot{}, newErr("queue_full", "install queue is full (max 128 active jobs)", nil)
 	}
 
 	jobID, err := fsguard.RandomHex(16)
 	if err != nil {
+		m.mu.Unlock()
 		return JobSnapshot{}, newErr("io_error", err.Error(), err)
 	}
-	if err := m.recordRequestLocked(requestID, songID, jobID); err != nil {
-		return JobSnapshot{}, err
-	}
+	m.recordRequestLocked(requestID, songID, jobID)
 
 	nowMS := time.Now().UnixMilli()
+	m.seq++
 	rec := &jobRecord{
 		targetDir: targetDir,
 		reqID:     requestID,
 		snap: JobSnapshot{
 			ID:          jobID,
+			Seq:         m.seq,
 			SongID:      songID,
 			Title:       title,
 			State:       JobQueued,
@@ -336,22 +393,34 @@ func (m *Manager) Submit(songID int64, title, requestID, settingsRevision string
 	m.evictCompletedLocked()
 
 	snap := rec.snap
+	m.enqueueEventLocked(snap)
 	m.downloadCh <- jobID
-	if m.onJobUpdate != nil {
-		cb := m.onJobUpdate
-		go cb(snap)
-	}
+	m.mu.Unlock()
+
+	m.flushEvents()
 	return snap, nil
 }
 
-func (m *Manager) recordRequestLocked(requestID string, songID int64, jobID string) error {
-	if len(m.acceptedRequests) >= MaxRequestHistory {
-		return newErr("request_history_full", "request history capacity reached", nil)
+func (m *Manager) recordRequestLocked(requestID string, songID int64, jobID string) {
+	limit := m.maxRequestHistory
+	if limit <= 0 {
+		limit = MaxRequestHistory
+	}
+	for len(m.acceptedRequests) >= limit && len(m.acceptedOrder) > 0 {
+		oldest := m.acceptedOrder[0]
+		m.acceptedOrder[0] = ""
+		m.acceptedOrder = m.acceptedOrder[1:]
+		delete(m.acceptedRequests, oldest)
+		delete(m.requestToJob, oldest)
+	}
+	if cap(m.acceptedOrder) > limit*2 && len(m.acceptedOrder) < limit {
+		compacted := make([]string, len(m.acceptedOrder), limit)
+		copy(compacted, m.acceptedOrder)
+		m.acceptedOrder = compacted
 	}
 	m.acceptedRequests[requestID] = songID
 	m.acceptedOrder = append(m.acceptedOrder, requestID)
 	m.requestToJob[requestID] = jobID
-	return nil
 }
 
 func (m *Manager) evictCompletedLocked() {
@@ -377,7 +446,22 @@ func (m *Manager) evictCompletedLocked() {
 	m.jobOrder = keep
 }
 
+func (m *Manager) snapshotActiveSongs() (map[int64]bool, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	activeSongs := make(map[int64]bool, len(m.activeBySong))
+	for sid, jid := range m.activeBySong {
+		if r := m.jobs[jid]; r != nil && r.snap.State.IsActive() {
+			activeSongs[sid] = true
+		}
+	}
+	return activeSongs, m.deleting
+}
+
 // CheckInstallations performs targeted local verification for 1..30 charts.
+// When no installation or deletion is active, runs recovery + verification under fsMu write lock;
+// when an install or deletion is active, acquires fsMu read lock, skips recovery, and performs
+// read-only hash verification for non-active songIDs only.
 func (m *Manager) CheckInstallations(expectedRevision string, charts []ChartCheckRequest) ([]ChartCheckResult, error) {
 	if !fsguard.IsHex32(expectedRevision) {
 		return nil, newErr("invalid_revision", "invalid expectedRevision", nil)
@@ -389,18 +473,27 @@ func (m *Manager) CheckInstallations(expectedRevision string, charts []ChartChec
 	if err != nil {
 		return nil, newErr("invalid_directory", err.Error(), err)
 	}
-	m.mu.Lock()
-	activeSongs := make(map[int64]bool, len(m.activeBySong))
-	for sid, jid := range m.activeBySong {
-		if r := m.jobs[jid]; r != nil && r.snap.State.IsActive() {
-			activeSongs[sid] = true
+
+	activeSongs, deleting := m.snapshotActiveSongs()
+	if len(activeSongs) == 0 && !deleting {
+		m.fsMu.Lock()
+		activeSongs, deleting = m.snapshotActiveSongs()
+		if len(activeSongs) == 0 && !deleting {
+			res, err := checkCharts(targetDir, charts, activeSongs, true, m.hashCache)
+			m.fsMu.Unlock()
+			return res, err
 		}
+		m.fsMu.Unlock()
 	}
-	m.mu.Unlock()
-	return CheckCharts(targetDir, charts, activeSongs)
+
+	m.fsMu.RLock()
+	defer m.fsMu.RUnlock()
+	activeSongs, _ = m.snapshotActiveSongs()
+	return checkCharts(targetDir, charts, activeSongs, false, m.hashCache)
 }
 
 // IndexInstallations enumerates all local .srtb charts in one pass. Requires no active installs.
+// Recovers any interrupted 2PC transaction under fsMu write lock first, then scans under fsMu read lock.
 func (m *Manager) IndexInstallations(expectedRevision string) (IndexResponse, error) {
 	if !fsguard.IsHex32(expectedRevision) {
 		return IndexResponse{}, newErr("invalid_revision", "invalid expectedRevision", nil)
@@ -415,11 +508,40 @@ func (m *Manager) IndexInstallations(expectedRevision string) (IndexResponse, er
 	if err != nil {
 		return IndexResponse{}, newErr("invalid_directory", err.Error(), err)
 	}
-	list, err := IndexDirectory(targetDir)
-	if err != nil {
-		return IndexResponse{}, err
+
+	txPath := filepath.Join(targetDir, TransactionFileName)
+	for attempt := 0; attempt < 2; attempt++ {
+		if _, statErr := os.Lstat(txPath); statErr == nil || !os.IsNotExist(statErr) {
+			m.fsMu.Lock()
+			if m.ActiveCount() > 0 {
+				m.fsMu.Unlock()
+				return IndexResponse{}, newErr("installer_busy", "cannot index while installations are active", nil)
+			}
+			recErr := RecoverInstallation(targetDir)
+			m.fsMu.Unlock()
+			if recErr != nil {
+				return IndexResponse{}, recErr
+			}
+		}
+
+		m.fsMu.RLock()
+		if m.ActiveCount() > 0 {
+			m.fsMu.RUnlock()
+			return IndexResponse{}, newErr("installer_busy", "cannot index while installations are active", nil)
+		}
+		// If a transaction file appeared between recovery and RLock, retry write-locked recovery once.
+		if _, statErr := os.Lstat(txPath); statErr == nil && attempt == 0 {
+			m.fsMu.RUnlock()
+			continue
+		}
+		list, err := indexDirectory(targetDir, false, m.hashCache)
+		m.fsMu.RUnlock()
+		if err != nil {
+			return IndexResponse{}, err
+		}
+		return IndexResponse{SettingsRevision: expectedRevision, Installations: list}, nil
 	}
-	return IndexResponse{SettingsRevision: expectedRevision, Installations: list}, nil
+	return IndexResponse{}, newErr("installer_busy", "cannot index while installations are active", nil)
 }
 
 // DeleteChart deletes an exact-hash-matched chart serially, mutually exclusive with active installs.
@@ -433,6 +555,9 @@ func (m *Manager) DeleteChart(expectedRevision string, songID int64, fileReferen
 	if m.cfgStore.Revision() != expectedRevision {
 		return DeleteResult{}, newErr("settings_changed", "settings revision mismatch", config.ErrSettingsChanged)
 	}
+
+	m.fsMu.Lock()
+	defer m.fsMu.Unlock()
 
 	m.mu.Lock()
 	if m.exiting {
@@ -469,6 +594,37 @@ func (m *Manager) DeleteChart(expectedRevision string, songID int64, fileReferen
 	}, nil
 }
 
+func (m *Manager) enqueueEventLocked(snap JobSnapshot) {
+	if m.onJobUpdate == nil {
+		return
+	}
+	m.eventQueue = append(m.eventQueue, snap)
+}
+
+func (m *Manager) flushEvents() {
+	if m.onJobUpdate == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.flushingEvents {
+		m.mu.Unlock()
+		return
+	}
+	m.flushingEvents = true
+	for len(m.eventQueue) > 0 {
+		snap := m.eventQueue[0]
+		m.eventQueue[0] = JobSnapshot{}
+		m.eventQueue = m.eventQueue[1:]
+		cb := m.onJobUpdate
+		m.mu.Unlock()
+		cb(snap)
+		m.mu.Lock()
+	}
+	m.eventQueue = nil
+	m.flushingEvents = false
+	m.mu.Unlock()
+}
+
 func (m *Manager) updateJob(jobID string, mut func(*JobSnapshot)) {
 	m.mu.Lock()
 	rec, ok := m.jobs[jobID]
@@ -477,18 +633,17 @@ func (m *Manager) updateJob(jobID string, mut func(*JobSnapshot)) {
 		return
 	}
 	mut(&rec.snap)
+	m.seq++
+	rec.snap.Seq = m.seq
 	rec.snap.UpdatedAtMS = time.Now().UnixMilli()
 	if !rec.snap.State.IsActive() {
 		if m.activeBySong[rec.snap.SongID] == jobID {
 			delete(m.activeBySong, rec.snap.SongID)
 		}
 	}
-	snap := rec.snap
-	cb := m.onJobUpdate
+	m.enqueueEventLocked(rec.snap)
 	m.mu.Unlock()
-	if cb != nil {
-		cb(snap)
-	}
+	m.flushEvents()
 }
 
 func (m *Manager) failJob(jobID string, err error) {
@@ -573,12 +728,16 @@ func (m *Manager) handleInstall(item readyArchive) {
 	defer func() { <-m.prefetchSlots }()
 
 	m.updateJob(item.jobID, func(s *JobSnapshot) { s.State = JobExtracting })
+
+	m.fsMu.Lock()
 	ref, srtbHash, totalFiles, err := InstallZipArchive(item.targetDir, item.archivePath, m.limits, func(extracted, total int) {
 		m.updateJob(item.jobID, func(s *JobSnapshot) {
 			s.FilesExtracted = extracted
 			s.TotalFiles = total
 		})
 	})
+	m.fsMu.Unlock()
+
 	if err != nil {
 		_ = os.Remove(item.archivePath)
 		m.failJob(item.jobID, err)

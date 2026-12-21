@@ -126,6 +126,30 @@ export const AnchoredDisclosure: React.FC<AnchoredDisclosureProps> = ({
     };
   }, [expanded, collapse]);
 
+  // Native non-passive wheel containment inside expanded floating overlay so scrolling never leaks to page.
+  useEffect(() => {
+    if (!expanded) return;
+    const el = contentRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) return;
+      const canScroll = el.scrollHeight > el.clientHeight + 1;
+      if (!canScroll) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      const atTop = el.scrollTop <= 0 && e.deltaY < 0;
+      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1 && e.deltaY > 0;
+      if (atTop || atBottom) {
+        e.preventDefault();
+      }
+      e.stopPropagation();
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [expanded]);
+
   const handleToggleClick = (e: React.MouseEvent) => {
     if (!overflows) return;
     if ((e.target as HTMLElement).closest('a')) return;
@@ -145,24 +169,6 @@ export const AnchoredDisclosure: React.FC<AnchoredDisclosureProps> = ({
       if (expanded) collapse();
       else expand();
     }
-  };
-
-  const handleWheel = (e: React.WheelEvent) => {
-    if (!expanded || e.ctrlKey) return;
-    const el = contentRef.current;
-    if (!el) return;
-    const canScroll = el.scrollHeight > el.clientHeight + 1;
-    if (!canScroll) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-    const atTop = el.scrollTop <= 0 && e.deltaY < 0;
-    const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1 && e.deltaY > 0;
-    if (atTop || atBottom) {
-      e.preventDefault();
-    }
-    e.stopPropagation();
   };
 
   return (
@@ -191,7 +197,6 @@ export const AnchoredDisclosure: React.FC<AnchoredDisclosureProps> = ({
               ? { maxHeight: `${previewHeight}px` }
               : undefined
           }
-          onWheel={handleWheel}
         >
           {children}
         </div>

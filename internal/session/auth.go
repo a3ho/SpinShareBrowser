@@ -192,7 +192,17 @@ func (s *Store) LoginWithCredentials(ctx context.Context, username, password str
 		s.loginMu.Lock()
 		s.loginCancel = nil
 		s.loginMu.Unlock()
-		s.SetLoginActive(false)
+		s.mu.Lock()
+		stillActive := s.loginActive
+		if stillActive {
+			s.loginActive = false
+		}
+		st := s.statusLocked()
+		cb := s.onChange
+		s.mu.Unlock()
+		if stillActive && cb != nil {
+			cb(st)
+		}
 	}()
 
 	data, err := s.performDirectLogin(reqCtx, username, password)
@@ -203,52 +213,80 @@ func (s *Store) LoginWithCredentials(ctx context.Context, username, password str
 		return s.Status(), err
 	}
 
+	valid, err := ValidateData(data)
+	if err != nil {
+		return s.Status(), err
+	}
+	plain, err := fsguard.MarshalCompactJSON(valid)
+	if err != nil {
+		return s.Status(), err
+	}
+	enc, err := winutil.DPAPIProtect(plain, dpapiEntropy)
+	if err != nil {
+		return s.Status(), err
+	}
+
+	s.persistMu.Lock()
+	s.mu.Lock()
+	s.bumpEpochAndCancelRenewLocked()
+	s.mu.Unlock()
+
 	if keepSignedIn {
 		_ = s.saveCredentials(username, password)
 	} else {
 		s.clearCredentialsFile()
 	}
 
-	s.mu.Lock()
-	s.needsReauth = false
-	s.lastReauthUsername = ""
-	s.renewEpoch++
-	s.mu.Unlock()
-
-	if err := s.Save(data); err != nil {
+	if err := fsguard.AtomicWriteFile(filepath.Join(s.stateDir, SessionFileName), enc, s.tempDir); err != nil {
+		s.persistMu.Unlock()
 		return s.Status(), err
 	}
-	return s.Status(), nil
+
+	s.mu.Lock()
+	s.data = &valid
+	s.needsReauth = false
+	s.lastReauthUsername = ""
+	s.loginActive = false
+	s.renewEpoch++
+	st := s.statusLocked()
+	cb := s.onChange
+	s.mu.Unlock()
+	s.persistMu.Unlock()
+
+	if cb != nil {
+		cb(st)
+	}
+	return st, nil
 }
 
 // TryAutoRenew silently re-authenticates using DPAPI-saved credentials so the user
 // stays signed in past SpinShare's hard-coded 7-day REMEMBERME expiration.
 // When force is true (upstream rejected an active request), it always renews unless
 // another concurrent caller already advanced renewEpoch past observedEpoch.
-// If the upstream rejects the saved password (e.g. user changed password on web),
-// saved credentials are wiped immediately to avoid lockouts and NeedsReauth is set.
+// Verifies sessionEpoch under persistMu before persisting or wiping disk files so
+// concurrent logout or account switch can never resurrect or wipe a newer account.
 func (s *Store) TryAutoRenew(ctx context.Context, force bool, observedEpoch uint64) bool {
 	s.renewMu.Lock()
 	defer s.renewMu.Unlock()
 
-	s.mu.RLock()
+	s.mu.Lock()
 	if s.creds == nil {
-		s.mu.RUnlock()
+		s.mu.Unlock()
 		return false
 	}
 	creds := *s.creds
+	epochStart := s.sessionEpoch
 	// If another caller already completed a renewal after we failed, reuse the fresh session!
 	if force && s.renewEpoch > observedEpoch && s.data != nil {
-		s.mu.RUnlock()
+		s.mu.Unlock()
 		return true
 	}
 	if !force && s.data != nil && hasLiveSession(*s.data, time.Now().Unix()) && !s.isExpiringSoonLocked(time.Now().Unix()) {
-		s.mu.RUnlock()
+		s.mu.Unlock()
 		return true
 	}
-	s.mu.RUnlock()
-
-	s.mu.Lock()
+	renewCtx, cancel := context.WithTimeout(ctx, directLoginTimeout)
+	s.renewCancel = cancel
 	s.autoRenewing = true
 	stStart := s.statusLocked()
 	cb := s.onChange
@@ -258,7 +296,11 @@ func (s *Store) TryAutoRenew(ctx context.Context, force bool, observedEpoch uint
 	}
 
 	defer func() {
+		cancel()
 		s.mu.Lock()
+		if s.sessionEpoch == epochStart {
+			s.renewCancel = nil
+		}
 		s.autoRenewing = false
 		stEnd := s.statusLocked()
 		cbEnd := s.onChange
@@ -268,34 +310,77 @@ func (s *Store) TryAutoRenew(ctx context.Context, force bool, observedEpoch uint
 		}
 	}()
 
-	renewCtx, cancel := context.WithTimeout(ctx, directLoginTimeout)
-	defer cancel()
-
 	data, err := s.performDirectLogin(renewCtx, creds.Username, creds.Password)
 	if err != nil {
 		if errors.Is(err, ErrInvalidCredentials) || errors.Is(err, ErrAccountDisabled) {
-			// User changed password or account status on website: wipe saved credentials
-			// and any stale session file immediately so we never hammer /login_check with
-			// stale secrets or reload an invalidated session after restart.
-			_ = os.Remove(filepath.Join(s.stateDir, CredentialsFileName))
-			_ = os.Remove(filepath.Join(s.stateDir, SessionFileName))
+			// Verify sessionEpoch did not advance (e.g. concurrent logout or login as another user)
+			// BEFORE touching credentials.dat or session.dat!
+			s.persistMu.Lock()
 			s.mu.Lock()
+			if s.sessionEpoch != epochStart {
+				s.mu.Unlock()
+				s.persistMu.Unlock()
+				return false
+			}
+			s.sessionEpoch++
+			s.renewCancel = nil
 			s.creds = nil
 			s.data = nil
 			s.needsReauth = true
 			s.lastReauthUsername = creds.Username
 			s.mu.Unlock()
+
+			_ = os.Remove(filepath.Join(s.stateDir, CredentialsFileName))
+			_ = os.Remove(filepath.Join(s.stateDir, SessionFileName))
+			s.persistMu.Unlock()
 		}
 		return false
 	}
 
+	valid, err := ValidateData(data)
+	if err != nil {
+		return false
+	}
+	plain, err := fsguard.MarshalCompactJSON(valid)
+	if err != nil {
+		return false
+	}
+	enc, err := winutil.DPAPIProtect(plain, dpapiEntropy)
+	if err != nil {
+		return false
+	}
+
+	s.persistMu.Lock()
+	s.mu.RLock()
+	if s.sessionEpoch != epochStart {
+		s.mu.RUnlock()
+		s.persistMu.Unlock()
+		return false
+	}
+	s.mu.RUnlock()
+
+	if err := fsguard.AtomicWriteFile(filepath.Join(s.stateDir, SessionFileName), enc, s.tempDir); err != nil {
+		s.persistMu.Unlock()
+		return false
+	}
+
 	s.mu.Lock()
+	if s.sessionEpoch != epochStart {
+		s.mu.Unlock()
+		s.persistMu.Unlock()
+		return false
+	}
+	s.data = &valid
 	s.needsReauth = false
 	s.lastReauthUsername = ""
 	s.renewEpoch++
+	st := s.statusLocked()
+	cbSaved := s.onChange
 	s.mu.Unlock()
-	if err := s.Save(data); err != nil {
-		return false
+	s.persistMu.Unlock()
+
+	if cbSaved != nil {
+		cbSaved(st)
 	}
 	return true
 }
@@ -399,8 +484,17 @@ func (s *Store) performDirectLogin(ctx context.Context, username, password strin
 	if err != nil {
 		return Data{}, err
 	}
+	if code == http.StatusTooManyRequests {
+		return Data{}, &HTTPStatusError{StatusCode: code, Code: "upstream_rate_limited", Message: "HTTP 429 from /login"}
+	}
+	if code == http.StatusForbidden {
+		if _, hasCap, _ := inspectLoginForm(loginHTML); hasCap {
+			return Data{}, ErrWebLoginRequired
+		}
+		return Data{}, &HTTPStatusError{StatusCode: code, Code: "upstream_forbidden", Message: "HTTP 403 from /login"}
+	}
 	if code >= 500 {
-		return Data{}, fmt.Errorf("upstream_server_error: HTTP %d from /login", code)
+		return Data{}, &HTTPStatusError{StatusCode: code, Code: "upstream_server_error", Message: fmt.Sprintf("HTTP %d from /login", code)}
 	}
 	csrf, hasCaptcha, hasForm := inspectLoginForm(loginHTML)
 	if hasCaptcha || !hasForm || csrf == "" {
@@ -427,20 +521,22 @@ func (s *Store) performDirectLogin(ctx context.Context, username, password strin
 	if err != nil {
 		return Data{}, err
 	}
+	if postCode == http.StatusTooManyRequests {
+		return Data{}, &HTTPStatusError{StatusCode: postCode, Code: "upstream_rate_limited", Message: "HTTP 429 from /login_check"}
+	}
+	if postCode == http.StatusForbidden {
+		if _, hasCap, _ := inspectLoginForm(postHTML); hasCap {
+			return Data{}, ErrWebLoginRequired
+		}
+		return Data{}, &HTTPStatusError{StatusCode: postCode, Code: "upstream_forbidden", Message: "HTTP 403 from /login_check"}
+	}
 	if postCode >= 500 {
-		return Data{}, fmt.Errorf("upstream_server_error: HTTP %d from /login_check", postCode)
+		return Data{}, &HTTPStatusError{StatusCode: postCode, Code: "upstream_server_error", Message: fmt.Sprintf("HTTP %d from /login_check", postCode)}
 	}
 
 	// Check if upstream bounced back to /login or challenged with a captcha / 2FA step.
 	if LooksLikeLoginPage(postFinalURL, postHTML) {
-		if _, captchaAfter, _ := inspectLoginForm(postHTML); captchaAfter {
-			return Data{}, ErrWebLoginRequired
-		}
-		lowerBody := strings.ToLower(string(postHTML))
-		if strings.Contains(lowerBody, "account is disabled") || strings.Contains(lowerBody, "account is locked") || strings.Contains(lowerBody, "banned") {
-			return Data{}, ErrAccountDisabled
-		}
-		return Data{}, ErrInvalidCredentials
+		return Data{}, classifyLoginBounce(postCode, postFinalURL, postHTML)
 	}
 
 	// Step 3: Extract authenticated userId from <aside> profile link (falling back to GET /).
@@ -567,6 +663,188 @@ func inspectLoginForm(rawHTML []byte) (csrfToken string, hasCaptcha bool, hasSta
 	}
 	walk(doc)
 	return csrfToken, hasCaptcha, hasUser && hasPass
+}
+
+// classifyLoginBounce inspects a bounced /login response strictly via HTML error containers
+// and form error messages so non-credential failures (429/403/CSRF/captcha) never destroy
+// saved credentials and usernames containing words like "banned" never trigger ErrAccountDisabled.
+func classifyLoginBounce(statusCode int, finalURL *url.URL, rawHTML []byte) error {
+	_, captchaAfter, hasStdForm := inspectLoginForm(rawHTML)
+	if captchaAfter {
+		return ErrWebLoginRequired
+	}
+	if statusCode != http.StatusOK {
+		return &HTTPStatusError{
+			StatusCode: statusCode,
+			Code:       "upstream_http_error",
+			Message:    fmt.Sprintf("HTTP %d from login check", statusCode),
+		}
+	}
+
+	errText := extractLoginFormErrorText(rawHTML)
+	if errText != "" {
+		if strings.Contains(errText, "csrf") {
+			return &HTTPStatusError{
+				StatusCode: statusCode,
+				Code:       "csrf_failed",
+				Message:    "login CSRF token was rejected",
+			}
+		}
+		if strings.Contains(errText, "too many") || strings.Contains(errText, "rate limit") || strings.Contains(errText, "try again later") {
+			return &HTTPStatusError{
+				StatusCode: statusCode,
+				Code:       "upstream_rate_limited",
+				Message:    "login temporarily rate limited",
+			}
+		}
+		if strings.Contains(errText, "account is disabled") ||
+			strings.Contains(errText, "account is locked") ||
+			strings.Contains(errText, "account has been suspended") ||
+			strings.Contains(errText, "account is banned") ||
+			strings.Contains(errText, "account has been banned") ||
+			strings.Contains(errText, "you are banned") ||
+			strings.Contains(errText, "banned") {
+			return ErrAccountDisabled
+		}
+		if strings.Contains(errText, "invalid credentials") ||
+			strings.Contains(errText, "bad credentials") ||
+			strings.Contains(errText, "incorrect password") ||
+			strings.Contains(errText, "wrong password") ||
+			strings.Contains(errText, "invalid username") ||
+			strings.Contains(errText, "user not found") ||
+			strings.Contains(errText, "could not be found") {
+			return ErrInvalidCredentials
+		}
+		// Unrecognized explicit error container message (e.g. maintenance/verification): do not wipe credentials.
+		return &HTTPStatusError{
+			StatusCode: statusCode,
+			Code:       "login_rejected",
+			Message:    "login rejected by upstream",
+		}
+	}
+
+	if hasStdForm && finalURL != nil && strings.HasPrefix(strings.ToLower(finalURL.Path), "/login") {
+		return ErrInvalidCredentials
+	}
+	return ErrWebLoginRequired
+}
+
+func isErrorContainerNode(n *html.Node) bool {
+	if n.Type != html.ElementNode {
+		return false
+	}
+	for _, a := range n.Attr {
+		switch a.Key {
+		case "role":
+			if strings.EqualFold(strings.TrimSpace(a.Val), "alert") {
+				return true
+			}
+		case "class":
+			for _, cls := range strings.Fields(strings.ToLower(a.Val)) {
+				if strings.Contains(cls, "error") ||
+					strings.Contains(cls, "alert") ||
+					strings.Contains(cls, "danger") ||
+					strings.Contains(cls, "flash") ||
+					strings.Contains(cls, "invalid-feedback") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func collectSafeErrorText(n *html.Node, b *strings.Builder) {
+	if n.Type == html.ElementNode {
+		switch n.Data {
+		case "script", "style", "input", "textarea", "select", "option", "button":
+			return
+		}
+	}
+	if n.Type == html.TextNode {
+		t := strings.TrimSpace(n.Data)
+		if t != "" {
+			if b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(t)
+		}
+		return
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		collectSafeErrorText(c, b)
+	}
+}
+
+func isLoginFormNode(n *html.Node) bool {
+	if n.Type != html.ElementNode || n.Data != "form" {
+		return false
+	}
+	found := false
+	var walk func(*html.Node)
+	walk = func(cur *html.Node) {
+		if found {
+			return
+		}
+		if cur.Type == html.ElementNode && cur.Data == "input" {
+			for _, a := range cur.Attr {
+				if a.Key == "name" && a.Val == "_username" {
+					found = true
+					return
+				}
+			}
+		}
+		for c := cur.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return found
+}
+
+// extractLoginFormErrorText extracts lowercase text strictly from explicit error/alert
+// containers or non-label/non-input text nodes inside the login <form>.
+func extractLoginFormErrorText(rawHTML []byte) string {
+	doc, err := html.Parse(bytes.NewReader(rawHTML))
+	if err != nil {
+		return ""
+	}
+	var out strings.Builder
+	var walk func(*html.Node, bool)
+	walk = func(n *html.Node, inLoginForm bool) {
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "script", "style", "aside", "nav", "footer", "header":
+				return
+			}
+			if isErrorContainerNode(n) {
+				collectSafeErrorText(n, &out)
+				return
+			}
+			if isLoginFormNode(n) {
+				inLoginForm = true
+			} else if inLoginForm {
+				switch n.Data {
+				case "input", "label", "button", "a", "select", "option", "textarea", "h1", "h2", "h3":
+					return
+				}
+			}
+		} else if n.Type == html.TextNode && inLoginForm {
+			t := strings.TrimSpace(n.Data)
+			if t != "" {
+				if out.Len() > 0 {
+					out.WriteByte(' ')
+				}
+				out.WriteString(t)
+			}
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c, inLoginForm)
+		}
+	}
+	walk(doc, false)
+	return strings.ToLower(strings.TrimSpace(out.String()))
 }
 
 // parseSignedInUserID parses the authenticated user ID from <aside> a[href^="/user/{id}"].

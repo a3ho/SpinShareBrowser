@@ -17,8 +17,10 @@ import type {
   ChartCheckResult,
   DeleteResult,
   IndexResponse,
-  JobSnapshot,
+  JobSnapshot as RawJobSnapshot,
 } from '../bindings/github.com/a3ho/SpinShareBrowser/internal/installer/models';
+
+export type JobSnapshot = RawJobSnapshot & { seq?: number };
 import type { ResolveResult as PreviewResolveResult } from '../bindings/github.com/a3ho/SpinShareBrowser/internal/preview/models';
 import type { Status as SessionStatus } from '../bindings/github.com/a3ho/SpinShareBrowser/internal/session/models';
 import type {
@@ -48,7 +50,6 @@ export type {
   DeleteResult,
   HostDialog,
   IndexResponse,
-  JobSnapshot,
   NotificationItem,
   NotificationsResponse,
   PickedFileHandle,
@@ -79,7 +80,7 @@ export interface BridgeAPI {
   confirmInstallDirectory(expectedRevision: string): Promise<Config>;
   windowAction(action: string): Promise<void>;
   getWindowState(): Promise<WindowState>;
-  resolveDialog(id: string, action: string, remember: boolean): Promise<void>;
+  resolveDialog(id: string, action: string, remember: boolean): Promise<HostDialog | null | void>;
   openExternalURL(url: string): Promise<void>;
   getCatalog(): Promise<CatalogPayload>;
   getCatalogStatus(): Promise<CatalogStatus>;

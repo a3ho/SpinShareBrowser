@@ -26,9 +26,9 @@ const (
 	DownloadConnectTimeout   = 30 * time.Second
 	StreamChunkBytes         = 256 * 1024
 	IndexMaxDirectoryEntries = 65536
-	IndexMaxEntries          = 4096
-	IndexMaxBytes            = 512 * 1024 * 1024
-	IndexTimeout             = 8 * time.Second
+	IndexMaxEntries          = 32768
+	IndexMaxBytes            = 2 * 1024 * 1024 * 1024
+	IndexTimeout             = 30 * time.Second
 	TransactionFileName      = ".spinshare-install-transaction.json"
 	DefaultDownloadURLFmt    = "https://spinsha.re/api/song/%d/download"
 )
@@ -38,8 +38,8 @@ var (
 	reFileRefCI      = regexp.MustCompile(`(?i)^spinshare_[a-f0-9]{1,64}$`)
 	reSRTBFile       = regexp.MustCompile(`(?i)^(spinshare_[a-f0-9]{1,64})\.srtb$`)
 	reZipFilename    = regexp.MustCompile(`(?i)^spinshare_[a-f0-9]{1,64}\.zip$`)
-	reStageTemp      = regexp.MustCompile(`^(?:AlbumArt/|AudioClips/)?\.spinshare-stage-[a-f0-9]{8}\.tmp$`)
-	reRollbackTemp   = regexp.MustCompile(`^(?:AlbumArt/|AudioClips/)?\.spinshare-rollback-[a-f0-9]{8}\.tmp$`)
+	reStageTemp      = regexp.MustCompile(`(?i)^(?:AlbumArt/|AudioClips/)?\.spinshare-stage-[a-f0-9]{8}\.tmp$`)
+	reRollbackTemp   = regexp.MustCompile(`(?i)^(?:AlbumArt/|AudioClips/)?\.spinshare-rollback-[a-f0-9]{8}\.tmp$`)
 	reMD5Hex         = regexp.MustCompile(`(?i)^[a-f0-9]{32}$`)
 	reZipReservedWin = regexp.MustCompile(`(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)`)
 )
@@ -52,11 +52,17 @@ type DomainError struct {
 }
 
 func (e *DomainError) Error() string {
+	if e.Code != "" && e.Message != "" {
+		return e.Code + ": " + e.Message
+	}
 	if e.Message != "" {
 		return e.Message
 	}
 	if e.Cause != nil {
-		return e.Code + ": " + e.Cause.Error()
+		if e.Code != "" {
+			return e.Code + ": " + e.Cause.Error()
+		}
+		return e.Cause.Error()
 	}
 	return e.Code
 }
@@ -181,6 +187,7 @@ func (s JobState) IsActive() bool {
 // JobSnapshot is a thread-safe UI representation of an install job.
 type JobSnapshot struct {
 	ID              string   `json:"id"`
+	Seq             uint64   `json:"seq"`
 	SongID          int64    `json:"songId"`
 	Title           string   `json:"title,omitempty"`
 	FileReference   string   `json:"fileReference,omitempty"`

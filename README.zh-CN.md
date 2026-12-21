@@ -6,7 +6,7 @@
 
 ![浏览和管理本地 SpinShare 谱面](docs/images/overview-zh-CN.png)
 
-## 当前版本：3.0.1
+## 当前版本：3.0.2
 
 界面截图均使用隔离示例数据生成。
 
@@ -33,7 +33,7 @@
 
 **[下载 Windows 安装包](https://github.com/a3ho/SpinShareBrowser/releases/latest)**
 
-1. 在发布页的 **Assets** 中下载 `SpinShareBrowser-3.0.1-windows-x64-setup.exe`。源码包供自行构建使用。
+1. 在发布页的 **Assets** 中下载 `SpinShareBrowser-3.0.2-windows-x64-setup.exe`。源码包供自行构建使用。
 2. 运行安装包，按向导完成安装。程序为当前 Windows 用户安装，创建开始菜单入口，并提供桌面快捷方式选项。
 
 需要 **Windows 10 1903 或更高版本、Windows 11（x64）**，无需预先安装 `.NET Framework` 或 Python。

@@ -93,6 +93,17 @@ type DirID struct {
 	Ino uint64
 }
 
+// FileStat describes metadata inspected without following reparse points.
+type FileStat struct {
+	IsDir     bool
+	IsReparse bool
+	Nlink     uint32
+	Dev       uint64
+	Ino       uint64
+	Size      int64
+	MtimeNS   int64
+}
+
 func (d DirID) MarshalJSON() ([]byte, error) {
 	return json.Marshal([2]uint64{d.Dev, d.Ino})
 }
@@ -168,9 +179,10 @@ func ValidateSegment(seg string) error {
 }
 
 // PathsOverlap reports whether normalized paths a and b are equal or one is an ancestor of the other.
+// Existing path prefixes are expanded via GetLongPathNameW on Windows so 8.3 short aliases match.
 func PathsOverlap(a, b string) bool {
-	na := strings.ToLower(filepath.Clean(a))
-	nb := strings.ToLower(filepath.Clean(b))
+	na := normalizeOverlapPath(a)
+	nb := normalizeOverlapPath(b)
 	if na == nb {
 		return true
 	}

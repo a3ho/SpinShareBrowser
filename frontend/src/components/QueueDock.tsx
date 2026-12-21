@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { useAppStore, useT } from '../stores/appStore';
 import { useInstallStore } from '../stores/installStore';
 import { IconCheck, IconClose, IconDownload, IconFolder } from '../lib/icons';
+import { formatInstallError } from '../lib/upstreamErrors';
 import styles from './QueueDock.module.css';
 
 export function QueueDock() {
@@ -13,9 +14,13 @@ export function QueueDock() {
   const visible = jobs.length > 0;
 
   useEffect(() => {
-    document.documentElement.style.setProperty('--content-bottom', visible ? '120px' : '28px');
+    if (visible) {
+      document.documentElement.dataset.dockOpen = 'true';
+    } else {
+      delete document.documentElement.dataset.dockOpen;
+    }
     return () => {
-      document.documentElement.style.setProperty('--content-bottom', '28px');
+      delete document.documentElement.dataset.dockOpen;
     };
   }, [visible]);
 
@@ -25,7 +30,10 @@ export function QueueDock() {
   const extra = jobs.length - shown.length;
 
   return (
-    <aside className={styles.dock} aria-label={t('dock.activeTitle', { count: jobs.length })}>
+    <aside
+      className={`${styles.dock} ${exiting ? styles.dockExiting : ''}`}
+      aria-label={t('dock.activeTitle', { count: jobs.length })}
+    >
       <div className={styles.dockHeader}>
         <IconDownload size={14} className={styles.dockIcon} />
         <span className={styles.dockTitle}>
@@ -79,6 +87,7 @@ export function QueueDock() {
 
 export function DirectoryConfirmDialog() {
   const t = useT();
+  const locale = useAppStore((s) => s.locale);
   const targetDir = useAppStore((s) => s.targetDir);
   const defaultGameDir = useAppStore((s) => s.defaultGameDir);
   const chooseInstallDirectory = useAppStore((s) => s.chooseInstallDirectory);
@@ -95,6 +104,12 @@ export function DirectoryConfirmDialog() {
 
   const open = confirmChart !== null || confirmCallback !== null;
 
+  useEffect(() => {
+    if (open) {
+      setError('');
+    }
+  }, [open]);
+
   const handleChangeDir = async () => {
     setError('');
     setBusy(true);
@@ -105,7 +120,8 @@ export function DirectoryConfirmDialog() {
         void refreshIndex();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(formatInstallError('', msg, locale));
     } finally {
       setBusy(false);
     }
@@ -117,7 +133,8 @@ export function DirectoryConfirmDialog() {
     try {
       await confirmDirAndResume();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(formatInstallError('', msg, locale));
     } finally {
       setBusy(false);
     }
@@ -141,7 +158,12 @@ export function DirectoryConfirmDialog() {
           <header className={styles.dialogHeader}>
             <Dialog.Title className={styles.dialogTitle}>{t('dirConfirm.title')}</Dialog.Title>
             <Dialog.Close asChild>
-              <button type="button" className={styles.closeBtn} aria-label={t('window.close')}>
+              <button
+                type="button"
+                className={styles.closeBtn}
+                disabled={busy}
+                aria-label={t('dialog.close')}
+              >
                 <IconClose size={16} />
               </button>
             </Dialog.Close>
@@ -183,9 +205,11 @@ export function HostConfirmDialog() {
   const hostDialog = useAppStore((s) => s.hostDialog);
   const resolveHostDialog = useAppStore((s) => s.resolveHostDialog);
   const [remember, setRemember] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     setRemember(false);
+    setBusy(false);
   }, [hostDialog?.id]);
 
   if (!hostDialog) return null;
@@ -193,11 +217,21 @@ export function HostConfirmDialog() {
   const isClose = hostDialog.kind === 'close';
   const isExit = hostDialog.kind === 'exit';
 
+  const handleResolve = async (action: string, rem: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await resolveHostDialog(action, rem);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <Dialog.Root
       open
       onOpenChange={(next) => {
-        if (!next) void resolveHostDialog('cancel', false);
+        if (!next && !busy) void handleResolve('cancel', false);
       }}
     >
       <Dialog.Portal>
@@ -205,6 +239,7 @@ export function HostConfirmDialog() {
         <Dialog.Content
           className={styles.dialog}
           aria-describedby={undefined}
+          data-testid={`host-dialog-${hostDialog.kind}`}
           onOpenAutoFocus={(e) => e.preventDefault()}
           onCloseAutoFocus={(e) => e.preventDefault()}
         >
@@ -219,8 +254,9 @@ export function HostConfirmDialog() {
             <button
               type="button"
               className={styles.closeBtn}
-              aria-label={t('window.close')}
-              onClick={() => void resolveHostDialog('cancel', false)}
+              disabled={busy}
+              aria-label={t('dialog.close')}
+              onClick={() => void handleResolve('cancel', false)}
             >
               <IconClose size={16} />
             </button>
@@ -239,6 +275,7 @@ export function HostConfirmDialog() {
                 <input
                   type="checkbox"
                   checked={remember}
+                  disabled={busy}
                   onChange={(e) => setRemember(e.target.checked)}
                 />
                 <span>{t('hostDialog.remember')}</span>
@@ -252,14 +289,16 @@ export function HostConfirmDialog() {
                 <button
                   type="button"
                   className={styles.btnSecondary}
-                  onClick={() => void resolveHostDialog('tray', remember)}
+                  disabled={busy}
+                  onClick={() => void handleResolve('tray', remember)}
                 >
                   {t('hostDialog.toTray')}
                 </button>
                 <button
                   type="button"
                   className={styles.btnPrimary}
-                  onClick={() => void resolveHostDialog('exit', remember)}
+                  disabled={busy}
+                  onClick={() => void handleResolve('exit', remember)}
                 >
                   {t('hostDialog.quit')}
                 </button>
@@ -269,14 +308,16 @@ export function HostConfirmDialog() {
                 <button
                   type="button"
                   className={styles.btnSecondary}
-                  onClick={() => void resolveHostDialog('cancel', false)}
+                  disabled={busy}
+                  onClick={() => void handleResolve('cancel', false)}
                 >
                   {t('hostDialog.keepRunning')}
                 </button>
                 <button
                   type="button"
                   className={styles.btnPrimary}
-                  onClick={() => void resolveHostDialog('wait_exit', false)}
+                  disabled={busy}
+                  onClick={() => void handleResolve('wait_exit', false)}
                 >
                   {t('hostDialog.waitExit')}
                 </button>
@@ -285,7 +326,8 @@ export function HostConfirmDialog() {
               <button
                 type="button"
                 className={styles.btnPrimary}
-                onClick={() => void resolveHostDialog('ok', false)}
+                disabled={busy}
+                onClick={() => void handleResolve('ok', false)}
               >
                 {t('settings.done')}
               </button>
@@ -334,7 +376,12 @@ export function DeleteDifferentDialog() {
           <header className={styles.dialogHeader}>
             <Dialog.Title className={styles.dialogTitle}>{t('deleteConfirm.title')}</Dialog.Title>
             <Dialog.Close asChild>
-              <button type="button" className={styles.closeBtn} aria-label={t('window.close')}>
+              <button
+                type="button"
+                className={styles.closeBtn}
+                disabled={busy}
+                aria-label={t('dialog.close')}
+              >
                 <IconClose size={16} />
               </button>
             </Dialog.Close>

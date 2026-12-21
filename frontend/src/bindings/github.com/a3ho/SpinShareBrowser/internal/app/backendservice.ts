@@ -224,8 +224,10 @@ export function RemoveSongFromPlaylist(playlistID: number, songID: number): $Can
     return $Call.ByID(1734168505, playlistID, songID);
 }
 
-export function ResolveDialog(id: string, action: string, remember: boolean): $CancellablePromise<void> {
-    return $Call.ByID(2423738414, id, action, remember);
+export function ResolveDialog(id: string, action: string, remember: boolean): $CancellablePromise<$models.HostDialog | null> {
+    return $Call.ByID(2423738414, id, action, remember).then(($result: any) => {
+        return $result ? $models.HostDialog.createFrom($result) : null;
+    });
 }
 
 export function ResolvePreviewAudio(fileReference: string, updateHash: string): $CancellablePromise<preview$0.ResolveResult> {

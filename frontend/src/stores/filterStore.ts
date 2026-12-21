@@ -28,9 +28,15 @@ export const DEFAULT_CRITERIA: BaseCriteria = {
   dateTo: '',
 };
 
-const ALL_SCOPES: SearchScope[] = ['title', 'subtitle', 'artist', 'creator'];
+export const ALL_SCOPES: SearchScope[] = ['title', 'subtitle', 'artist', 'creator'];
+
+let uploaderSearchSeq = 0;
 
 interface FilterStoreState {
+  // Panel collapse persistence across profile navigation
+  filterPanelOpen: boolean;
+  setFilterPanelOpen: (open: boolean) => void;
+
   // Draft form values
   draft: BaseCriteria;
   // Applied values
@@ -134,7 +140,26 @@ function validateCriteria(c: BaseCriteria): string | null {
   return null;
 }
 
+export function selectIsDirty(s: FilterStoreState): boolean {
+  return !criteriaEqual(s.draft, s.applied) || validateCriteria(s.draft) !== null;
+}
+
+export function selectDiffersFromDefaults(s: FilterStoreState): boolean {
+  return (
+    !criteriaEqual(s.draft, DEFAULT_CRITERIA) ||
+    s.searchQuery !== '' ||
+    s.selectedTags.length > 0 ||
+    s.installFilter !== 'all' ||
+    s.sortBy !== 'date' ||
+    s.sortDir !== 'desc' ||
+    s.searchScopes.length !== ALL_SCOPES.length
+  );
+}
+
 export const useFilterStore = create<FilterStoreState>((set, get) => ({
+  filterPanelOpen: true,
+  setFilterPanelOpen: (open) => set({ filterPanelOpen: open }),
+
   draft: { ...DEFAULT_CRITERIA, difficulties: [...DEFAULT_CRITERIA.difficulties] },
   applied: { ...DEFAULT_CRITERIA, difficulties: [...DEFAULT_CRITERIA.difficulties] },
   hasApplied: true, // Ready immediately once local catalog is loaded!
@@ -182,23 +207,9 @@ export const useFilterStore = create<FilterStoreState>((set, get) => ({
   setDraftDateTo: (v) =>
     set((s) => ({ draft: { ...s.draft, dateTo: v.trim() }, validationError: null })),
 
-  isDirty: () => {
-    const s = get();
-    return !criteriaEqual(s.draft, s.applied) || validateCriteria(s.draft) !== null;
-  },
+  isDirty: () => selectIsDirty(get()),
 
-  differsFromDefaults: () => {
-    const s = get();
-    return (
-      !criteriaEqual(s.draft, DEFAULT_CRITERIA) ||
-      s.searchQuery !== '' ||
-      s.selectedTags.length > 0 ||
-      s.installFilter !== 'all' ||
-      s.sortBy !== 'date' ||
-      s.sortDir !== 'desc' ||
-      s.searchScopes.length !== ALL_SCOPES.length
-    );
-  },
+  differsFromDefaults: () => selectDiffersFromDefaults(get()),
 
   applyFilters: () => {
     const s = get();
@@ -217,7 +228,8 @@ export const useFilterStore = create<FilterStoreState>((set, get) => ({
     return true;
   },
 
-  resetFilters: () =>
+  resetFilters: () => {
+    uploaderSearchSeq++;
     set({
       draft: { ...DEFAULT_CRITERIA, difficulties: [...DEFAULT_CRITERIA.difficulties] },
       applied: { ...DEFAULT_CRITERIA, difficulties: [...DEFAULT_CRITERIA.difficulties] },
@@ -230,7 +242,10 @@ export const useFilterStore = create<FilterStoreState>((set, get) => ({
       sortDir: 'desc',
       page: 1,
       visibleCount: 20,
-    }),
+      uploaderSearching: false,
+      uploaderSearchError: false,
+    });
+  },
 
   expandBaseCriteriaToAll: () => {
     const broadest: BaseCriteria = {
@@ -251,20 +266,42 @@ export const useFilterStore = create<FilterStoreState>((set, get) => ({
     });
   },
 
-  setSearchQuery: (q) => set({ searchQuery: q, page: 1, visibleCount: 20 }),
+  setSearchQuery: (q) => {
+    const canSearch = canSearchUsers(q);
+    if (!canSearch) {
+      uploaderSearchSeq++;
+    }
+    set({
+      searchQuery: q,
+      page: 1,
+      visibleCount: 20,
+      uploaderSearchError: false,
+      ...(canSearch ? {} : { uploaderSearching: false }),
+    });
+  },
 
-  toggleSearchScope: (scope) =>
+  toggleSearchScope: (scope) => {
+    let triggerQuery = '';
     set((s) => {
       const has = s.searchScopes.includes(scope);
       if (has && s.searchScopes.length <= 1) return s; // At least 1 scope must remain active.
       const next = has ? s.searchScopes.filter((x) => x !== scope) : [...s.searchScopes, scope];
+      if (scope === 'creator' && has) {
+        uploaderSearchSeq++;
+      } else if (scope === 'creator' && !has && s.searchQuery.trim()) {
+        triggerQuery = s.searchQuery;
+      }
       return {
         searchScopes: next,
         page: 1,
         visibleCount: 20,
         ...(scope === 'creator' && has ? { uploaderSearching: false, uploaderSearchError: false } : {}),
       };
-    }),
+    });
+    if (triggerQuery) {
+      void get().searchUploadersIfNeeded(triggerQuery);
+    }
+  },
 
   addTag: (key, label) =>
     set((s) => {
@@ -281,9 +318,11 @@ export const useFilterStore = create<FilterStoreState>((set, get) => ({
   removeTag: (key) =>
     set((s) => ({
       selectedTags: s.selectedTags.filter((k) => k !== key),
+      page: 1,
+      visibleCount: 20,
     })),
 
-  clearTags: () => set({ selectedTags: [] }),
+  clearTags: () => set({ selectedTags: [], page: 1, visibleCount: 20 }),
 
   setInstallFilter: (mode) => set({ installFilter: mode, page: 1, visibleCount: 20 }),
   setSortBy: (field) => set({ sortBy: field, page: 1, visibleCount: 20 }),
@@ -311,9 +350,11 @@ export const useFilterStore = create<FilterStoreState>((set, get) => ({
     const norm = normalizeSearchText(query);
     if (s.searchedUserQueries[norm]) return;
 
+    const reqSeq = ++uploaderSearchSeq;
     set({ uploaderSearching: true, uploaderSearchError: false });
     try {
       const rawJSON = await getBridge().searchUsers(query.trim());
+      if (reqSeq !== uploaderSearchSeq || !get().searchScopes.includes('creator')) return;
       const parsed = JSON.parse(rawJSON || '[]') as Array<{ id?: number; username?: string }>;
       const nextNorm = { ...get().uploaderNames };
       const nextDisp = { ...get().uploaderDisplayNames };
@@ -333,6 +374,7 @@ export const useFilterStore = create<FilterStoreState>((set, get) => ({
         searchedUserQueries: { ...cur.searchedUserQueries, [norm]: true },
       }));
     } catch {
+      if (reqSeq !== uploaderSearchSeq || !get().searchScopes.includes('creator')) return;
       set({ uploaderSearching: false, uploaderSearchError: true });
     }
   },

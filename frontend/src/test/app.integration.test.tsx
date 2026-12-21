@@ -1,18 +1,26 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { setBridgeOverride, type BridgeAPI } from '../lib/bridge';
+import { setBridgeOverride, type BridgeAPI, type HostDialog, type JobSnapshot } from '../lib/bridge';
+import { getBerlinToday, toYMD } from '../lib/chartModel';
 import { App } from '../App';
 import { useAppStore } from '../stores/appStore';
 import { useCatalogStore } from '../stores/catalogStore';
-import { useFilterStore, DEFAULT_CRITERIA } from '../stores/filterStore';
+import { ALL_SCOPES, DEFAULT_CRITERIA, useFilterStore } from '../stores/filterStore';
 import { useInstallStore } from '../stores/installStore';
 import { useSessionStore } from '../stores/sessionStore';
+
+function daysAgoISO(days: number): string {
+  const today = getBerlinToday();
+  const [y, m, d] = today.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d - days));
+  return `${toYMD(dt)}T10:00:00Z`;
+}
 
 function resetStores() {
   useAppStore.setState({
     bootstrapped: false,
-    version: '3.0.1',
+    version: '3.0.2',
     config: null,
     locale: 'en',
     targetDir: '',
@@ -24,6 +32,7 @@ function resetStores() {
     uploadOpen: false,
     syncPlaylistId: null,
     profileUserId: null,
+    savedScrollY: 0,
     chartOverlay: null,
     hostDialog: null,
     exiting: false,
@@ -38,24 +47,40 @@ function resetStores() {
     toast: null,
   });
   useFilterStore.setState({
-    draft: { ...DEFAULT_CRITERIA, difficulties: [4], datePreset: 'all' },
-    applied: { ...DEFAULT_CRITERIA, difficulties: [4], datePreset: 'all' },
+    filterPanelOpen: true,
+    draft: { ...DEFAULT_CRITERIA, difficulties: [...DEFAULT_CRITERIA.difficulties] },
+    applied: { ...DEFAULT_CRITERIA, difficulties: [...DEFAULT_CRITERIA.difficulties] },
+    hasApplied: true,
+    validationError: null,
     searchQuery: '',
+    searchScopes: [...ALL_SCOPES],
     selectedTags: [],
+    tagLabels: {},
     installFilter: 'all',
     sortBy: 'date',
     sortDir: 'desc',
     pageSize: 20,
     page: 1,
+    visibleCount: 20,
     expandAllReviews: false,
+    uploaderNames: {},
+    uploaderDisplayNames: {},
+    uploaderSearching: false,
+    uploaderSearchError: false,
+    searchedUserQueries: {},
   });
   useInstallStore.setState({
     presenceMap: {},
     localHashes: {},
     indexLoaded: false,
     indexing: false,
+    backgroundRefreshing: false,
+    indexError: null,
     jobsById: {},
     activeJobBySong: {},
+    lastErrorBySong: {},
+    deletingBySong: {},
+    deleteErrorBySong: {},
     activeJobsCount: 0,
     confirmChart: null,
     confirmCallback: null,
@@ -73,9 +98,16 @@ function resetStores() {
       savedUsername: '',
       needsReauth: false,
     },
+    avatarUrl: null,
     myPlaylists: [],
+    playlistsLoading: false,
+    playlistDetails: {},
+    songPlaylists: {},
     notifications: [],
     unreadCount: 0,
+    notificationsLoading: false,
+    notificationsError: null,
+    notificationsFetchedAt: 0,
     reviewsBySong: {},
     openReviewSongId: null,
   });
@@ -106,7 +138,7 @@ function createMockBridge(overrides: Partial<BridgeAPI> = {}): BridgeAPI {
       uploader: 12,
       fileReference: 'spinshare_1111aaaa',
       updateHash: 'md5hash201',
-      uploadDate: '2026-12-13T10:00:00Z',
+      uploadDate: daysAgoISO(1),
       views: 840,
       downloads: 320,
       hasXDDifficulty: true,
@@ -123,7 +155,7 @@ function createMockBridge(overrides: Partial<BridgeAPI> = {}): BridgeAPI {
       uploader: 13,
       fileReference: 'spinshare_2222bbbb',
       updateHash: 'md5hash202',
-      uploadDate: '2026-12-11T08:00:00Z',
+      uploadDate: daysAgoISO(2),
       views: 410,
       downloads: 180,
       hasXDDifficulty: true,
@@ -135,7 +167,7 @@ function createMockBridge(overrides: Partial<BridgeAPI> = {}): BridgeAPI {
 
   const base: BridgeAPI = {
     getBootstrap: vi.fn(async () => ({
-      version: '3.0.1',
+      version: '3.0.2',
       config: { ...cfg } as never,
       targetDir: 'C:\\Users\\Demo\\AppData\\LocalLow\\Super Spin Digital\\Spin Rhythm XD\\Custom',
       defaultGameDir: 'C:\\Users\\Demo\\AppData\\LocalLow\\Super Spin Digital\\Spin Rhythm XD\\Custom',
@@ -323,7 +355,7 @@ describe('App integration & UI invariants', () => {
     // Open Settings dialog & verify version + zero title attributes inside modal portals too.
     const settingsBtn = screen.getByRole('button', { name: 'Settings' });
     await user.click(settingsBtn);
-    expect(await screen.findByText('SpinShare Browser v3.0.1')).toBeInTheDocument();
+    expect(await screen.findByText('SpinShare Browser v3.0.2')).toBeInTheDocument();
     expect(document.body.querySelectorAll('[title]').length).toBe(0);
   });
 
@@ -532,5 +564,405 @@ describe('App integration & UI invariants', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('delete-btn-201')).not.toBeInTheDocument();
     });
+  });
+
+  it('refreshes installation index silently on window:focus without mounting .installFeedback', async () => {
+    resetStores();
+    const handlers: Record<string, (data: unknown) => void> = {};
+    let resolveSecondScan!: (v: unknown) => void;
+    let callCount = 0;
+
+    const mock = createMockBridge({
+      onEvent: vi.fn((name: string, cb: (data: unknown) => void) => {
+        handlers[name] = cb;
+        return () => {
+          delete handlers[name];
+        };
+      }),
+      indexInstallations: vi.fn((rev: string) => {
+        callCount++;
+        if (callCount === 1) {
+          return Promise.resolve({
+            settingsRevision: rev,
+            installations: [{ fileReference: 'spinshare_2222bbbb', updateHash: 'md5hash202' }],
+          } as never);
+        }
+        return new Promise((r) => {
+          resolveSecondScan = r;
+        }) as never;
+      }),
+    });
+    setBridgeOverride(mock);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(useInstallStore.getState().indexLoaded).toBe(true);
+    });
+    expect(screen.queryByTestId('install-feedback')).not.toBeInTheDocument();
+
+    // Trigger window:focus -> must run silently without flipping indexing or mounting install-feedback.
+    act(() => {
+      handlers['window:focus']?.(null);
+    });
+
+    await waitFor(() => {
+      expect(callCount).toBe(2);
+    });
+    expect(useInstallStore.getState().indexing).toBe(false);
+    expect(useInstallStore.getState().backgroundRefreshing).toBe(true);
+    expect(screen.queryByTestId('install-feedback')).not.toBeInTheDocument();
+    expect(screen.queryByText('Checking local installations…')).not.toBeInTheDocument();
+
+    resolveSecondScan({
+      settingsRevision: 'rev-1',
+      installations: [
+        { fileReference: 'spinshare_1111aaaa', updateHash: 'md5hash201' },
+        { fileReference: 'spinshare_2222bbbb', updateHash: 'md5hash202' },
+      ],
+    });
+    await waitFor(() => {
+      expect(useInstallStore.getState().backgroundRefreshing).toBe(false);
+      expect(useInstallStore.getState().presenceMap['spinshare_1111aaaa']).toBe('installed');
+    });
+  });
+
+  it('shows install-hidden-banner under default 7-day filter when switching to Installed only and expands on click', async () => {
+    resetStores();
+    const base = createMockBridge();
+    const origPayload = await base.getCatalog();
+    const olderChart = {
+      id: 203,
+      title: 'Legacy Classic',
+      subtitle: '',
+      artist: 'Retro',
+      charter: 'OldSchool',
+      uploader: 14,
+      fileReference: 'spinshare_3333cccc',
+      updateHash: 'md5hash203',
+      uploadDate: '2024-03-10T10:00:00Z',
+      views: 1200,
+      downloads: 600,
+      hasXDDifficulty: true,
+      XDDifficulty: 40,
+      tags: ['Classic'],
+      description: 'Older installed chart outside default 7-day range',
+    };
+    const mock = createMockBridge({
+      getCatalog: vi.fn(async () => ({
+        status: { ...origPayload.status, chartCount: 3 } as never,
+        charts: [...origPayload.charts, olderChart] as never,
+      })),
+      indexInstallations: vi.fn(async (rev: string) => ({
+        settingsRevision: rev,
+        installations: [
+          { fileReference: 'spinshare_2222bbbb', updateHash: 'md5hash202' },
+          { fileReference: 'spinshare_3333cccc', updateHash: 'md5hash203' },
+        ],
+      })),
+    });
+    setBridgeOverride(mock);
+    const user = userEvent.setup();
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('Midnight Groove')).toBeInTheDocument();
+      expect(useInstallStore.getState().indexLoaded).toBe(true);
+    });
+    // Default 7-day filter hides the 2024 chart initially.
+    expect(screen.queryByText('Legacy Classic')).not.toBeInTheDocument();
+
+    // Switch install filter to Installed only -> install-hidden-banner must appear.
+    act(() => {
+      useFilterStore.getState().setInstallFilter('installed');
+    });
+
+    const banner = await screen.findByTestId('install-hidden-banner');
+    expect(banner).toHaveTextContent('1 more installed charts are hidden by the filters above');
+
+    await user.click(screen.getByTestId('show-all-installed-btn'));
+    await waitFor(() => {
+      expect(screen.getByText('Legacy Classic')).toBeInTheDocument();
+      expect(screen.queryByTestId('install-hidden-banner')).not.toBeInTheDocument();
+    });
+  });
+
+  it('enables FilterBar Reset button immediately when typing search query or selecting a tag', async () => {
+    resetStores();
+    const mock = createMockBridge();
+    setBridgeOverride(mock);
+    const user = userEvent.setup();
+
+    render(<App />);
+    await screen.findByText('Starlight Velocity');
+
+    const resetBtn = screen.getByTestId('reset-filters-btn');
+    expect(resetBtn).toBeDisabled();
+
+    const searchInput = screen.getByTestId('search-input');
+    await user.type(searchInput, 'Starlight{Enter}');
+
+    expect(resetBtn).toBeEnabled();
+    await user.click(resetBtn);
+    expect(resetBtn).toBeDisabled();
+    expect(searchInput).toHaveValue('');
+
+    // Selecting a tag chip also immediately enables Reset.
+    const tagBtn = screen.getByRole('button', { name: 'Filter by tag: Electronic' });
+    await user.click(tagBtn);
+    expect(resetBtn).toBeEnabled();
+
+    await user.click(resetBtn);
+    expect(resetBtn).toBeDisabled();
+    expect(screen.queryByTestId('selected-tags-bar')).not.toBeInTheDocument();
+  });
+
+  it('preserves follow-up exit HostDialog when ResolveDialog transitions from close to exit', async () => {
+    resetStores();
+    const handlers: Record<string, (data: unknown) => void> = {};
+    const base = createMockBridge();
+    const bootVal = await base.getBootstrap();
+
+    const exitDialog: HostDialog = {
+      id: 'dlg-exit-2',
+      kind: 'exit',
+      activeJobs: 1,
+    };
+
+    const mock = createMockBridge({
+      onEvent: vi.fn((name: string, cb: (data: unknown) => void) => {
+        handlers[name] = cb;
+        return () => {
+          delete handlers[name];
+        };
+      }),
+      getBootstrap: vi.fn(async () => ({
+        ...bootVal,
+        pendingDialog: { id: 'dlg-close-1', kind: 'close', activeJobs: 1 } as HostDialog,
+      })),
+      resolveDialog: vi.fn(async (id: string, action: string) => {
+        if (id === 'dlg-close-1' && action === 'exit') {
+          return exitDialog;
+        }
+        return null;
+      }),
+    });
+    setBridgeOverride(mock);
+    const user = userEvent.setup();
+
+    render(<App />);
+    expect(await screen.findByTestId('host-dialog-close')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Quit app' }));
+    expect(await screen.findByTestId('host-dialog-exit')).toBeInTheDocument();
+    expect(screen.getByText('Installations in progress')).toBeInTheDocument();
+
+    // Also verify event-driven replacement when resolveDialog returns undefined/null:
+    // if app:dialog already pushed a newer dialog ID while resolveDialog was in-flight, do NOT clear it!
+    const newerExit: HostDialog = { id: 'dlg-exit-3', kind: 'exit', activeJobs: 2 };
+    let finishResolve!: () => void;
+    mock.resolveDialog = vi.fn(
+      () =>
+        new Promise<void>((r) => {
+          finishResolve = r;
+        }),
+    );
+    const waitExitBtn = screen.getByRole('button', { name: 'Quit when finished' });
+    await user.click(waitExitBtn);
+    act(() => {
+      handlers['app:dialog']?.(newerExit);
+    });
+    finishResolve();
+    await waitFor(() => {
+      expect(useAppStore.getState().hostDialog?.id).toBe('dlg-exit-3');
+    });
+    expect(screen.getByTestId('host-dialog-exit')).toBeInTheDocument();
+  });
+
+  it('supports canceling different-chart deletion and re-verifies on TOCTOU delete failure', async () => {
+    resetStores();
+    const initialDiffHash = '0123456789abcdef0123456789abcdef';
+    const refreshedDiffHash = 'fedcba9876543210fedcba9876543210';
+
+    const mock = createMockBridge({
+      indexInstallations: vi.fn(async (rev: string) => ({
+        settingsRevision: rev,
+        installations: [{ fileReference: 'spinshare_1111aaaa', updateHash: initialDiffHash }],
+      })),
+      deleteChart: vi.fn(async () => {
+        throw new Error('hash_mismatch: file changed on disk');
+      }),
+      checkInstallations: vi.fn(async () => [
+        { songId: 201, installed: 'different', localHash: refreshedDiffHash.toUpperCase() } as never,
+      ]),
+    });
+    setBridgeOverride(mock);
+    const user = userEvent.setup();
+
+    render(<App />);
+    const deleteBtn = await screen.findByTestId('delete-btn-201');
+
+    // First attempt: cancel confirmation -> no deleteChart call.
+    await user.click(deleteBtn);
+    expect(await screen.findByTestId('delete-different-dialog')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('delete-different-dialog')).not.toBeInTheDocument();
+    });
+    expect(mock.deleteChart).not.toHaveBeenCalled();
+
+    // Second attempt: confirm -> TOCTOU failure triggers checkInstallations and updates lowercase localHash.
+    await user.click(deleteBtn);
+    await user.click(await screen.findByTestId('confirm-delete-different-btn'));
+    await waitFor(() => {
+      expect(mock.deleteChart).toHaveBeenCalledTimes(1);
+      expect(mock.checkInstallations).toHaveBeenCalledTimes(1);
+      expect(useInstallStore.getState().localHashes['spinshare_1111aaaa']).toBe(refreshedDiffHash);
+    });
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+  });
+
+  it('freezes playlist sync queue denominator so progress total never shrinks as charts install', async () => {
+    resetStores();
+    const handlers: Record<string, (data: unknown) => void> = {};
+    const base = createMockBridge();
+    const bootVal = await base.getBootstrap();
+
+    const mock = createMockBridge({
+      onEvent: vi.fn((name: string, cb: (data: unknown) => void) => {
+        handlers[name] = cb;
+        return () => {
+          delete handlers[name];
+        };
+      }),
+      getBootstrap: vi.fn(async () => ({
+        ...bootVal,
+        config: { ...bootVal.config, installDirectoryConfirmed: true } as never,
+      })),
+      indexInstallations: vi.fn(async (rev: string) => ({
+        settingsRevision: rev,
+        installations: [],
+      })),
+      getPlaylistDetail: vi.fn(async () => ({
+        id: 9,
+        title: 'My Favorites',
+        description: '',
+        cover: '',
+        songIds: [201, 202],
+      })),
+      checkInstallations: vi.fn(async (_rev: string, reqs: Array<{ songId: number; updateHash: string }>) =>
+        reqs.map((r) => ({ songId: r.songId, installed: 'installed', localHash: r.updateHash })) as never,
+      ),
+    });
+    setBridgeOverride(mock);
+    const user = userEvent.setup();
+
+    render(<App />);
+    await waitFor(() => {
+      expect(useInstallStore.getState().indexLoaded).toBe(true);
+    });
+
+    act(() => {
+      useAppStore.getState().setSyncPlaylistId(9);
+    });
+
+    const startBtn = await screen.findByTestId('playlist-sync-start-btn');
+    await waitFor(() => {
+      expect(startBtn).toBeEnabled();
+    });
+    await user.click(startBtn);
+
+    // Chart 201 queued -> progress starts at 0 of 2.
+    expect(await screen.findByTestId('playlist-sync-progress')).toHaveTextContent('Installing 0 of 2…');
+
+    // Finish chart 201 (which marks 201 installed in presenceMap) -> denominator MUST stay 2!
+    act(() => {
+      handlers['job:updated']?.({
+        id: 'job-201',
+        songId: 201,
+        title: 'Starlight Velocity',
+        state: 'complete',
+        downloadedBytes: 100,
+        totalBytes: 100,
+        filesExtracted: 2,
+        totalFiles: 2,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        seq: 2,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('playlist-sync-progress')).toHaveTextContent('Installing 1 of 2…');
+    });
+
+    // Wait for inter-item delay and chart 202 submission, then complete chart 202.
+    await waitFor(
+      () => {
+        expect(mock.submitInstall).toHaveBeenCalledTimes(2);
+      },
+      { timeout: 3000 },
+    );
+
+    act(() => {
+      handlers['job:updated']?.({
+        id: 'job-202',
+        songId: 202,
+        title: 'Midnight Groove',
+        state: 'complete',
+        downloadedBytes: 100,
+        totalBytes: 100,
+        filesExtracted: 2,
+        totalFiles: 2,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        seq: 2,
+      });
+    });
+
+    expect(await screen.findByTestId('playlist-sync-done')).toHaveTextContent(
+      'Sync complete (2 installed, 0 failed)',
+    );
+  });
+
+  it('ignores out-of-order lower-seq and post-terminal active snapshots in applyJobUpdate', () => {
+    resetStores();
+    const mkJob = (patch: Omit<Partial<JobSnapshot>, 'state'> & { state?: string }): JobSnapshot =>
+      ({
+        id: 'job-seq-1',
+        songId: 201,
+        title: 'Starlight Velocity',
+        state: 'queued',
+        downloadedBytes: 0,
+        totalBytes: 1000,
+        filesExtracted: 0,
+        totalFiles: 0,
+        createdAt: 1000,
+        updatedAt: 1000,
+        ...patch,
+      }) as JobSnapshot;
+
+    const store = useInstallStore.getState();
+    store.applyJobUpdate(mkJob({ state: 'downloading', downloadedBytes: 600, seq: 3 }));
+    expect(useInstallStore.getState().jobsById['job-seq-1'].state).toBe('downloading');
+    expect(useInstallStore.getState().jobsById['job-seq-1'].downloadedBytes).toBe(600);
+
+    // Out-of-order lower seq must be ignored.
+    store.applyJobUpdate(mkJob({ state: 'queued', downloadedBytes: 0, seq: 1 }));
+    expect(useInstallStore.getState().jobsById['job-seq-1'].state).toBe('downloading');
+    expect(useInstallStore.getState().jobsById['job-seq-1'].downloadedBytes).toBe(600);
+    expect(useInstallStore.getState().jobsById['job-seq-1'].seq).toBe(3);
+
+    // Terminal state arrives.
+    store.applyJobUpdate(mkJob({ state: 'complete', downloadedBytes: 1000, seq: 5 }));
+    expect(useInstallStore.getState().jobsById['job-seq-1'].state).toBe('complete');
+    expect(useInstallStore.getState().activeJobsCount).toBe(0);
+    expect(useInstallStore.getState().activeJobBySong[201]).toBeUndefined();
+
+    // Late active snapshot (both lower seq and seq-less) must never revive a terminal job.
+    store.applyJobUpdate(mkJob({ state: 'downloading', downloadedBytes: 900, seq: 4 }));
+    store.applyJobUpdate(mkJob({ state: 'extracting', filesExtracted: 1, totalFiles: 2 }));
+    expect(useInstallStore.getState().jobsById['job-seq-1'].state).toBe('complete');
+    expect(useInstallStore.getState().activeJobsCount).toBe(0);
+    expect(useInstallStore.getState().activeJobBySong[201]).toBeUndefined();
   });
 });

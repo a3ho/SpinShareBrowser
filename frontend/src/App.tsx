@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   getBridge,
   type CatalogProgress,
@@ -58,10 +58,12 @@ function isTextEditingElement(target: EventTarget | null): boolean {
   return false;
 }
 
+const INTERACTIVE_KEYBOARD_SELECTOR =
+  'button, a[href], input, select, [role="button"], [role="switch"], [role="checkbox"], [role="radio"], [role="combobox"], [role="menuitem"], [role="option"], [role="grid"], [role="slider"], [role="tab"]';
+
 function isNativeKeyboardControl(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  if (target.tagName === 'SELECT') return true;
-  if (target.closest('select, [role="grid"], [role="slider"], [role="tab"]')) {
+  if (target.closest(INTERACTIVE_KEYBOARD_SELECTOR)) {
     return true;
   }
   return false;
@@ -147,7 +149,16 @@ export function App() {
   // Initial bootstrap + Wails event subscriptions.
   useEffect(() => {
     let disposed = false;
+    let lastFocusRefreshAt = 0;
+    let focusRefreshTimer: number | null = null;
     const bridge = getBridge();
+
+    const triggerFocusRefresh = () => {
+      if (disposed) return;
+      if (useInstallStore.getState().activeJobsCount === 0 && useCatalogStore.getState().charts.length > 0) {
+        void useInstallStore.getState().refreshIndex({ silent: true });
+      }
+    };
 
     const unsubs = [
       bridge.onEvent('catalog:progress', (data) => {
@@ -160,8 +171,9 @@ export function App() {
           .getState()
           .loadFromBackend()
           .then(() => {
+            if (disposed) return;
             usePlayerStore.getState().reconcileCatalog(useCatalogStore.getState().byId);
-            void useInstallStore.getState().refreshIndex();
+            void useInstallStore.getState().refreshIndex({ silent: true });
           });
       }),
       bridge.onEvent('job:updated', (data) => {
@@ -189,8 +201,21 @@ export function App() {
         }
       }),
       bridge.onEvent('window:focus', () => {
-        if (useInstallStore.getState().activeJobsCount === 0 && useCatalogStore.getState().charts.length > 0) {
-          void useInstallStore.getState().refreshIndex();
+        const now = Date.now();
+        const elapsed = now - lastFocusRefreshAt;
+        if (elapsed >= 400) {
+          lastFocusRefreshAt = now;
+          if (focusRefreshTimer !== null) {
+            window.clearTimeout(focusRefreshTimer);
+            focusRefreshTimer = null;
+          }
+          triggerFocusRefresh();
+        } else if (focusRefreshTimer === null) {
+          focusRefreshTimer = window.setTimeout(() => {
+            focusRefreshTimer = null;
+            lastFocusRefreshAt = Date.now();
+            triggerFocusRefresh();
+          }, 400 - elapsed);
         }
         void useSessionStore.getState().maybeRefreshNotifications(NOTIF_FOCUS_REFRESH_MS, true);
       }),
@@ -227,6 +252,11 @@ export function App() {
         useSessionStore.getState().setSessionStatus(boot.session);
         useInstallStore.getState().applyActivity(boot.activity);
 
+        if (boot.session.needsReauth) {
+          const loc = useAppStore.getState().locale;
+          useCatalogStore.getState().showToast('error', translate(loc, 'auth.reauthNotice'));
+        }
+
         if (boot.catalogStatus.hasData) {
           await useCatalogStore.getState().loadFromBackend();
           if (disposed) return;
@@ -242,7 +272,7 @@ export function App() {
                 const loc = useAppStore.getState().locale;
                 if (res.outcome === 'updated') {
                   usePlayerStore.getState().reconcileCatalog(useCatalogStore.getState().byId);
-                  void useInstallStore.getState().refreshIndex();
+                  void useInstallStore.getState().refreshIndex({ silent: true });
                   useCatalogStore.getState().showToast(
                     'success',
                     translate(loc, 'sync.toastUpdated', { count: res.status.chartCount }),
@@ -261,8 +291,10 @@ export function App() {
         } else {
           await useCatalogStore.getState().runStartupSync();
           if (disposed) return;
-          usePlayerStore.getState().reconcileCatalog(useCatalogStore.getState().byId);
-          void useInstallStore.getState().refreshIndex();
+          if (useCatalogStore.getState().charts.length > 0) {
+            usePlayerStore.getState().reconcileCatalog(useCatalogStore.getState().byId);
+            void useInstallStore.getState().refreshIndex();
+          }
         }
 
         if (boot.config.autoUpdateCharts && useCatalogStore.getState().charts.length > 0) {
@@ -275,6 +307,10 @@ export function App() {
 
     return () => {
       disposed = true;
+      if (focusRefreshTimer !== null) {
+        window.clearTimeout(focusRefreshTimer);
+        focusRefreshTimer = null;
+      }
       for (const unsub of unsubs) {
         try {
           unsub();
@@ -285,12 +321,22 @@ export function App() {
     };
   }, []);
 
-  // Re-index installations whenever catalog chart list first arrives.
-  useEffect(() => {
-    if (charts.length > 0 && !useInstallStore.getState().indexLoaded) {
-      void useInstallStore.getState().refreshIndex();
+  // Scroll to top when entering a user profile; restore previous scroll position on return.
+  const prevProfileRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const prev = prevProfileRef.current;
+    prevProfileRef.current = profileUserId;
+    if (profileUserId !== null) {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    } else if (prev !== null) {
+      const targetY = useAppStore.getState().savedScrollY;
+      window.scrollTo({ top: targetY, behavior: 'auto' });
+      const raf = window.requestAnimationFrame(() => {
+        window.scrollTo({ top: targetY, behavior: 'auto' });
+      });
+      return () => window.cancelAnimationFrame(raf);
     }
-  }, [charts.length]);
+  }, [profileUserId]);
 
   // Global desktop-native keyboard control (capture phase) + clear residual non-text control focus + hidden pause.
   useEffect(() => {
@@ -313,6 +359,7 @@ export function App() {
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerType && e.pointerType !== 'mouse') return;
       clearResidualControlFocus(e.target);
     };
 
@@ -417,7 +464,7 @@ export function App() {
 
       <main className={styles.main} aria-label={t('app.browseHeading')}>
         {profileUserId !== null ? (
-          <UserProfileView userId={profileUserId} />
+          <UserProfileView key={profileUserId} userId={profileUserId} />
         ) : (
           <>
             <FilterBar />

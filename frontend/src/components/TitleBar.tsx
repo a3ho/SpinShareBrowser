@@ -57,9 +57,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({ modalOpen }) => {
     window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
   };
 
+  const fullscreenModalCoveringBar = modalOpen && !onboardingAuthActive;
+
   return (
     <header
-      className={`${styles.topbar} ${windowState.customChrome ? styles.customChrome : ''} ${modalOpen ? styles.noDrag : ''}`}
+      className={`${styles.topbar} ${windowState.customChrome ? styles.customChrome : ''} ${modalOpen ? styles.noDrag : ''} ${fullscreenModalCoveringBar ? styles.modalCovered : ''}`}
       data-testid="topbar"
     >
       <div className={styles.left}>
@@ -210,7 +212,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ modalOpen }) => {
           <div className={styles.windowControls} data-testid="window-controls">
             <button
               type="button"
-              className={styles.winBtn}
+              className={`${styles.winBtn} ${styles.winMinimize}`}
               aria-label={t('window.minimize')}
               onClick={() => void windowAction('minimize')}
             >
@@ -218,7 +220,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ modalOpen }) => {
             </button>
             <button
               type="button"
-              className={styles.winBtn}
+              className={`${styles.winBtn} ${styles.winMaximize}`}
               aria-label={windowState.maximized ? t('window.restore') : t('window.maximize')}
               onClick={() => void windowAction('maximize')}
             >

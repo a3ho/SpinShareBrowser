@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import { useAppStore, useT } from '../stores/appStore';
 import { useCatalogStore } from '../stores/catalogStore';
 import { useInstallStore } from '../stores/installStore';
@@ -40,7 +41,8 @@ export function StartupSyncModal() {
     return () => window.clearInterval(id);
   }, [open, mode, status?.retryAfterSeconds]);
 
-  if (!open || onboardingAuthActive) return null;
+  const show = open && !onboardingAuthActive;
+  if (!show) return null;
 
   const hasLocal = Boolean(status?.hasData);
   const receivedMB = (Math.max(0, progress.bytesReceived) / (1024 * 1024)).toFixed(2);
@@ -63,116 +65,127 @@ export function StartupSyncModal() {
   }
 
   return (
-    <div className={styles.scrim} role="dialog" aria-modal="true" aria-labelledby="startup-sync-title">
-      <div className={styles.card}>
-        <div className={styles.header}>
-          <div
-            className={`${styles.badge} ${
-              mode === 'success'
-                ? styles.badgeSuccess
-                : mode === 'error'
-                  ? styles.badgeError
-                  : styles.badgeLoading
-            }`}
-          >
-            {mode === 'success' ? (
-              <IconCheck size={18} />
-            ) : mode === 'error' ? (
-              <IconAlert size={18} />
-            ) : (
-              <IconRefresh size={18} className={styles.spin} />
-            )}
-          </div>
-          <div className={styles.titleBlock}>
-            <h2 id="startup-sync-title" className={styles.title}>
-              {mode === 'success'
-                ? t('sync.successTitle')
-                : mode === 'error'
-                  ? t('sync.errorTitle')
-                  : t('sync.startupTitle')}
-            </h2>
-            <p className={styles.subtitle}>
-              {mode === 'error'
-                ? t(mapSyncErrorKey(errorCode))
-                : isFirst
-                  ? t('sync.startupFirst')
-                  : t('sync.startupStale')}
-            </p>
-          </div>
-        </div>
-
-        {mode !== 'error' && (
-          <div className={styles.progressSection}>
-            <div className={styles.track} role="progressbar" aria-valuenow={pct ?? undefined} aria-valuemin={0} aria-valuemax={100}>
-              {pct !== null ? (
-                <div
-                  className={`${styles.fill} ${mode === 'success' ? styles.fillSuccess : ''}`}
-                  style={{ width: `${pct}%` }}
-                />
+    <Dialog.Root open={show} modal={true}>
+      <Dialog.Portal>
+        <Dialog.Overlay className={styles.scrim} />
+        <Dialog.Content
+          className={styles.card}
+          aria-describedby={undefined}
+          onEscapeKeyDown={(e) => e.preventDefault()}
+          onPointerDownOutside={(e) => e.preventDefault()}
+          onInteractOutside={(e) => e.preventDefault()}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
+          <div className={styles.header}>
+            <div
+              className={`${styles.badge} ${
+                mode === 'success'
+                  ? styles.badgeSuccess
+                  : mode === 'error'
+                    ? styles.badgeError
+                    : styles.badgeLoading
+              }`}
+            >
+              {mode === 'success' ? (
+                <IconCheck size={18} />
+              ) : mode === 'error' ? (
+                <IconAlert size={18} />
               ) : (
-                <div className={styles.fillIndeterminate} />
+                <IconRefresh size={18} className={styles.spin} />
               )}
             </div>
-            <div className={styles.progressMeta}>
-              <span>{mode === 'success' ? t('sync.currentDataCount', { count: status?.chartCount ?? 0 }) : phaseLabel}</span>
-              {pct !== null && <span>{pct}%</span>}
+            <div className={styles.titleBlock}>
+              <Dialog.Title className={styles.title}>
+                {mode === 'success'
+                  ? t('sync.successTitle')
+                  : mode === 'error'
+                    ? t('sync.errorTitle')
+                    : t('sync.startupTitle')}
+              </Dialog.Title>
+              <p className={styles.subtitle}>
+                {mode === 'error'
+                  ? t(mapSyncErrorKey(errorCode))
+                  : isFirst
+                    ? t('sync.startupFirst')
+                    : t('sync.startupStale')}
+              </p>
             </div>
           </div>
-        )}
 
-        {mode === 'error' && (
-          <>
-            <dl className={styles.metaGrid}>
-              <div className={styles.metaRow}>
-                <dt>{t('sync.retryLabel')}</dt>
-                <dd>
-                  {cooldownLeft > 0
-                    ? t('sync.retryIn', { time: formatDuration(cooldownLeft, locale) })
-                    : t('sync.retryAvailable')}
-                </dd>
+          {mode !== 'error' && (
+            <div className={styles.progressSection}>
+              <div className={styles.track} role="progressbar" aria-valuenow={pct ?? undefined} aria-valuemin={0} aria-valuemax={100}>
+                {pct !== null ? (
+                  <div
+                    className={`${styles.fill} ${mode === 'success' ? styles.fillSuccess : ''}`}
+                    style={{ width: `${pct}%` }}
+                  />
+                ) : (
+                  <div className={styles.fillIndeterminate} />
+                )}
               </div>
-              <div className={styles.metaRow}>
-                <dt>{t('sync.currentDataLabel')}</dt>
-                <dd>
-                  {hasLocal
-                    ? t('sync.currentDataCount', { count: status?.chartCount ?? 0 })
-                    : t('sync.currentDataEmpty')}
-                </dd>
+              <div className={styles.progressMeta}>
+                <span>{mode === 'success' ? t('sync.currentDataCount', { count: status?.chartCount ?? 0 }) : phaseLabel}</span>
+                {pct !== null && <span>{pct}%</span>}
               </div>
-            </dl>
-
-            <div className={styles.actions}>
-              <button
-                type="button"
-                className={styles.btnPrimary}
-                disabled={cooldownLeft > 0}
-                onClick={() => void syncManual(true)}
-              >
-                <IconRefresh size={14} />
-                <span>{t('sync.retryAction')}</span>
-              </button>
-              {hasLocal ? (
-                <button
-                  type="button"
-                  className={styles.btnSecondary}
-                  onClick={dismissStartupWithLocal}
-                >
-                  {t('sync.useLocal')}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className={styles.btnGhost}
-                  onClick={() => void windowAction('exit')}
-                >
-                  {t('sync.quitApp')}
-                </button>
-              )}
             </div>
-          </>
-        )}
-      </div>
-    </div>
+          )}
+
+          {mode === 'error' && (
+            <>
+              <dl className={styles.metaGrid}>
+                <div className={styles.metaRow}>
+                  <dt>{t('sync.retryLabel')}</dt>
+                  <dd>
+                    {cooldownLeft > 0
+                      ? t('sync.retryIn', { time: formatDuration(cooldownLeft, locale) })
+                      : t('sync.retryAvailable')}
+                  </dd>
+                </div>
+                <div className={styles.metaRow}>
+                  <dt>{t('sync.currentDataLabel')}</dt>
+                  <dd>
+                    {hasLocal
+                      ? t('sync.currentDataCount', { count: status?.chartCount ?? 0 })
+                      : t('sync.currentDataEmpty')}
+                  </dd>
+                </div>
+              </dl>
+
+              <div className={styles.actions}>
+                <button
+                  type="button"
+                  className={styles.btnPrimary}
+                  disabled={cooldownLeft > 0}
+                  onClick={() => void syncManual(true)}
+                >
+                  <IconRefresh size={14} />
+                  <span>{t('sync.retryAction')}</span>
+                </button>
+                {hasLocal ? (
+                  <button
+                    type="button"
+                    className={styles.btnSecondary}
+                    onClick={dismissStartupWithLocal}
+                  >
+                    {t('sync.useLocal')}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={styles.btnGhost}
+                    onClick={() => void windowAction('exit')}
+                  >
+                    {t('sync.quitApp')}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 
@@ -203,7 +216,7 @@ export function SyncToastBanner() {
       <button
         type="button"
         className={styles.toastClose}
-        aria-label={t('window.close')}
+        aria-label={t('dialog.close')}
         onClick={clearToast}
       >
         <IconClose size={13} />

@@ -8,6 +8,10 @@
     overflow: visible;
   }
 
+  .card:has([aria-expanded='true']) {
+    z-index: var(--z-card-active);
+  }
+
   .headingGrid {
     display: grid;
     grid-template-columns: 0.95fr 1fr;

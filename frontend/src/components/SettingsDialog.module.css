@@ -50,9 +50,14 @@
     transition: background var(--motion-feedback) var(--ease-out), color var(--motion-feedback) var(--ease-out);
   }
 
-  .closeBtn:hover {
+  .closeBtn:hover:not(:disabled) {
     background: var(--surface-hover);
     color: var(--text);
+  }
+
+  .closeBtn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 
   .body {

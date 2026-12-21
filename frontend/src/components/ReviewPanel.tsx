@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { formatDuration } from '../i18n';
 import { formatReviewDate, sanitizeAvatarURL, type ChartItem } from '../lib/chartModel';
@@ -36,6 +36,17 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
   const [submitting, setSubmitting] = useState(false);
   const [composeError, setComposeError] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const confirmDeleteTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (confirmDeleteTimerRef.current !== null) {
+        window.clearTimeout(confirmDeleteTimerRef.current);
+        confirmDeleteTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     enqueueReviewsFetch(chart.id, pinnedMode);
@@ -74,19 +85,31 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
   };
 
   const handleDelete = async (reviewId: number) => {
+    if (deletingId !== null) return;
     if (confirmDeleteId !== reviewId) {
+      if (confirmDeleteTimerRef.current !== null) {
+        window.clearTimeout(confirmDeleteTimerRef.current);
+      }
       setConfirmDeleteId(reviewId);
-      window.setTimeout(() => {
+      confirmDeleteTimerRef.current = window.setTimeout(() => {
+        confirmDeleteTimerRef.current = null;
         setConfirmDeleteId((cur) => (cur === reviewId ? null : cur));
       }, 3200);
       return;
     }
+    if (confirmDeleteTimerRef.current !== null) {
+      window.clearTimeout(confirmDeleteTimerRef.current);
+      confirmDeleteTimerRef.current = null;
+    }
     setConfirmDeleteId(null);
+    setDeletingId(reviewId);
     setComposeError('');
     try {
       await deleteReview(chart.id, reviewId);
     } catch (err) {
       setComposeError(handleUpstreamError(err, locale, 'reviews.errDeleteFailed'));
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -142,11 +165,14 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
                   key={mr.id}
                   type="button"
                   className={styles.deleteReviewBtn}
+                  disabled={deletingId !== null}
                   onClick={() => void handleDelete(mr.id)}
                 >
-                  {confirmDeleteId === mr.id
-                    ? t('reviews.confirmDeleteReview')
-                    : t('reviews.deleteReview')}
+                  {deletingId === mr.id
+                    ? t('install.actionDeleting')
+                    : confirmDeleteId === mr.id
+                      ? t('reviews.confirmDeleteReview')
+                      : t('reviews.deleteReview')}
                 </button>
               ))}
             </div>
@@ -186,7 +212,6 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
                 <span className={`${styles.charCount} tabular-nums`}>
                   {t('reviews.charCount', { count: comment.length })}
                 </span>
-                {composeError && <span className={styles.errorText}>{composeError}</span>}
                 <button
                   type="submit"
                   className="btn-primary"
@@ -196,6 +221,11 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
                 </button>
               </div>
             </form>
+          )}
+          {composeError && (
+            <p className={`${styles.errorText} ${styles.composeError}`} role="alert">
+              {composeError}
+            </p>
           )}
         </div>
       ) : (
@@ -291,15 +321,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({ chart, pinnedMode }) =
     : t('reviews.toggleUnknownAria', { title: chart.title });
 
   if (pinnedMode) {
-    return (
-      <>
-        <span className={styles.toggleStatic} aria-disabled="true" aria-label={toggleAria}>
-          <IconComment size={14} />
-          <span className="tabular-nums">{countDisplay}</span>
-        </span>
-        {(total > 0 || session.connected || isError) && renderReviewBody(false)}
-      </>
-    );
+    return total > 0 || session.connected || isError ? renderReviewBody(false) : null;
   }
 
   return (
