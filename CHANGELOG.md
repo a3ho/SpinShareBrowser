@@ -4,6 +4,15 @@ SpinShare Browser retains, maintains, and supports only the latest stable releas
 
 SpinShare Browser 仅保留、维护和支持最新稳定版。新版验证并发布后，删除全部旧版发布页、下载附件和版本标签，旧版本不再保留。以下条目仅记录开发历史。
 
+## 3.0.1 — 2026-12-21
+
+- Fixed horizontal page shift when opening any dropdown selector or modal dialog (Radix UI scroll-lock right-margin compensation conflicted with the permanent scrollbar gutter on `html`), and enabled visible-scrollbar layout shift assertions in headless Edge E2E tests.
+- 修复打开任意下拉选择框或模态弹窗时页面水平位移的问题（Radix UI 滚动锁定注入的右侧留白与 `html` 常驻滚动条槽叠加），并在无头 Edge 端到端测试中启用真实滚动条零位移回归断言。
+- Added an inline notice with a one-click "Show all installed" / "Show all modified" action when top-level filters (upload date, difficulty, or rating) hide additional installed charts under "Installed only" or "Local files differ".
+- 在「仅已安装」与「本地内容不同」模式下，当顶部筛选条件（上传日期、难度或等级）隐藏了更多已安装谱面时，新增内联提示与一键「查看全部已安装」/「查看全部不同谱面」按钮。
+- Allowed deleting locally modified or outdated ("Local files differ") charts after explicit confirmation, still verifying the observed local `.srtb` MD5 hash end-to-end before staged removal.
+- 支持对「本地内容不同」（本地修改或谱师已线上更新）的谱面在显式二次确认后删除，后端仍按实测本地 `.srtb` 的 MD5 哈希执行防竞态安全删除。
+
 ## 3.0.0 — 2026-12-15
 
 - Full native rebuild: replaced the Python / pywebview / PyInstaller stack with a zero-CGO **Go 1.27 + Wails v3 (WebView2)** single binary (`SpinShareBrowser.exe`) and a **React 19 + TypeScript (strict) + Vite 6 + Zustand + Radix UI + TanStack Virtual** frontend.

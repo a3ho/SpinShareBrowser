@@ -20,14 +20,14 @@ The first packaging run downloads and Authenticode-verifies Inno Setup 7.1.0 and
 
 ## Outputs
 
-The single source of truth for the version is the root `VERSION` file (`3.0.0`). Repeatable verification builds write to `build/qa` (or `--qa --output-dir .qa/my-build`) and never overwrite `dist`. Running without `--qa` writes formal release artifacts to `dist` and requires a clean Git checkout, no existing same-version local/remote tags, and no existing artifacts of the same version.
+The single source of truth for the version is the root `VERSION` file (`3.0.1`). Repeatable verification builds write to `build/qa` (or `--qa --output-dir .qa/my-build`) and never overwrite `dist`. Running without `--qa` writes formal release artifacts to `dist` and requires a clean Git checkout, no existing same-version local/remote tags, and no existing artifacts of the same version.
 
 | File | Contents |
 | --- | --- |
-| `SpinShareBrowser-3.0.0-windows-x64-setup.exe` | Windows installer |
-| `SpinShareBrowser-3.0.0-windows-x64-setup.exe.sha256` | Installer SHA-256 checksum |
-| `SpinShareBrowser-3.0.0-source.zip` | Deterministic source archive |
-| `SpinShareBrowser-3.0.0-build.json` | Source, toolchain, tool, and artifact hashes |
+| `SpinShareBrowser-3.0.1-windows-x64-setup.exe` | Windows installer |
+| `SpinShareBrowser-3.0.1-windows-x64-setup.exe.sha256` | Installer SHA-256 checksum |
+| `SpinShareBrowser-3.0.1-source.zip` | Deterministic source archive |
+| `SpinShareBrowser-3.0.1-build.json` | Source, toolchain, tool, and artifact hashes |
 
 Unpacked QA files stay in `build/qa-work/windows/SpinShareBrowser`; formal builds use `build/windows/SpinShareBrowser`.
 

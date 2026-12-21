@@ -256,7 +256,7 @@ function buildMockInitScript(initialLang, connected, loginPromptDismissed = true
     window.__SPINSHARE_E2E_EMIT__ = emit;
     window.__SPINSHARE_MOCK__ = {
       getBootstrap: async () => ({
-        version: '3.0.0',
+        version: '3.0.1',
         config: { ...cfg },
         targetDir: 'C:\\\\Users\\\\Player\\\\AppData\\\\LocalLow\\\\Super Spin Digital\\\\Spin Rhythm XD\\\\Custom',
         defaultGameDir: 'C:\\\\Users\\\\Player\\\\AppData\\\\LocalLow\\\\Super Spin Digital\\\\Spin Rhythm XD\\\\Custom',
@@ -699,7 +699,7 @@ async function run() {
       // Open Settings modal and check a11y + zero title + zero layout shift
       const settingsLabel = lang === 'en' ? 'Settings' : '设置';
       await page.getByRole('button', { name: settingsLabel }).click();
-      await page.waitForSelector('text=SpinShare Browser v3.0.0');
+      await page.waitForSelector('text=SpinShare Browser v3.0.1');
       const dialogGeom = await measureMain();
       if (
         Math.abs(dialogGeom.mainLeft - baseGeom.mainLeft) > 0.1 ||

@@ -12,7 +12,7 @@ import { useSessionStore } from '../stores/sessionStore';
 function resetStores() {
   useAppStore.setState({
     bootstrapped: false,
-    version: '3.0.0',
+    version: '3.0.1',
     config: null,
     locale: 'en',
     targetDir: '',
@@ -135,7 +135,7 @@ function createMockBridge(overrides: Partial<BridgeAPI> = {}): BridgeAPI {
 
   const base: BridgeAPI = {
     getBootstrap: vi.fn(async () => ({
-      version: '3.0.0',
+      version: '3.0.1',
       config: { ...cfg } as never,
       targetDir: 'C:\\Users\\Demo\\AppData\\LocalLow\\Super Spin Digital\\Spin Rhythm XD\\Custom',
       defaultGameDir: 'C:\\Users\\Demo\\AppData\\LocalLow\\Super Spin Digital\\Spin Rhythm XD\\Custom',
@@ -323,7 +323,7 @@ describe('App integration & UI invariants', () => {
     // Open Settings dialog & verify version + zero title attributes inside modal portals too.
     const settingsBtn = screen.getByRole('button', { name: 'Settings' });
     await user.click(settingsBtn);
-    expect(await screen.findByText('SpinShare Browser v3.0.0')).toBeInTheDocument();
+    expect(await screen.findByText('SpinShare Browser v3.0.1')).toBeInTheDocument();
     expect(document.body.querySelectorAll('[title]').length).toBe(0);
   });
 
