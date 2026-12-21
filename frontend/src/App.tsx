@@ -28,7 +28,7 @@ import { UploadDialog } from './components/UploadDialog';
 import { SettingsDialog } from './components/SettingsDialog';
 import { AuthModal } from './components/AuthModal';
 import { StartupSyncModal, SyncToastBanner } from './components/StartupSyncModal';
-import { DirectoryConfirmDialog, HostConfirmDialog, QueueDock } from './components/QueueDock';
+import { DeleteDifferentDialog, DirectoryConfirmDialog, HostConfirmDialog, QueueDock } from './components/QueueDock';
 import { Footer } from './components/Footer';
 import styles from './App.module.css';
 
@@ -95,6 +95,7 @@ export function App() {
   const presenceMap = useInstallStore((s) => s.presenceMap);
   const confirmChart = useInstallStore((s) => s.confirmChart);
   const confirmCallback = useInstallStore((s) => s.confirmCallback);
+  const confirmDeleteChart = useInstallStore((s) => s.confirmDeleteChart);
 
   const modalOpen =
     settingsOpen ||
@@ -107,7 +108,8 @@ export function App() {
     hostDialog !== null ||
     startupOpen ||
     confirmChart !== null ||
-    confirmCallback !== null;
+    confirmCallback !== null ||
+    confirmDeleteChart !== null;
 
   const modalOpenRef = useRef(modalOpen);
   modalOpenRef.current = modalOpen;
@@ -440,6 +442,7 @@ export function App() {
       <SettingsDialog />
       <AuthModal />
       <DirectoryConfirmDialog />
+      <DeleteDifferentDialog />
       <HostConfirmDialog />
       <StartupSyncModal />
       <QueueDock />

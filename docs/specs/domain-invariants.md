@@ -32,7 +32,7 @@ These invariants represent hard-won production requirements for SpinShare Browse
 ## 3. Exact-Match Local Deletion & Auto-Update Baseline
 
 - **Installation status states**: distinguish exact match (`true`), locally modified (`"different"`), confirmed missing (`false`), and unconfirmed/failed check. Never disguise read/lock errors as "not installed".
-- **One-click deletion**: allowed **only** for confirmed exact hash matches. Stages `.srtb` first, re-verifies MD5 while staged (closing TOCTOU race), stages cover and matching audio clips, removes backups with `.srtb` backup removed last. Mutually exclusive with active installations. Never touches ZIPs, unrelated files, or Steam DLC files.
+- **Exact-hash deletion**: one-click deletion (no confirmation) is allowed **only** for confirmed exact catalog hash matches (`installed`). Locally modified or outdated charts (`different`) require explicit user confirmation and still pass the observed `localHash` to the backend for exact-hash verification. Deletion stages `.srtb` first, re-verifies MD5 while staged (closing TOCTOU race), stages cover and matching audio clips, and removes backups with `.srtb` backup removed last. Mutually exclusive with active installations. Never touches ZIPs, unrelated files, or Steam DLC files.
 - **Opt-in installed-chart auto-update**: default OFF. When enabled by the user, compares local `.srtb` hash against the recorded baseline (`update-baseline.json`) and catalog `updateHash`. Only reinstalls unmodified charts (`local_hash == baseline_hash != catalog_hash`) via the standard 2PC queue; **never overwrites locally edited charts** and never deletes charts removed upstream.
 
 ## 4. Read-Only Local Game Audio Preview

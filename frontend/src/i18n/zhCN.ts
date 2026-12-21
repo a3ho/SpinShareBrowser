@@ -261,6 +261,11 @@ export const zhCN: Record<MessageKey, string> = {
   'install.actionDelete': '删除',
   'install.actionDeleting': '删除中…',
   'install.deleteAria': '删除本地谱面：{title}',
+  'deleteConfirm.title': '删除本地谱面',
+  'deleteConfirm.body':
+    '“{title}”的本地文件与 SpinShare 当前版本不一致（可能是谱师已更新或包含本地修改）。删除将永久移除该谱面的本地文件，且无法撤销。',
+  'deleteConfirm.cancel': '取消',
+  'deleteConfirm.confirm': '确认删除',
   'install.progressFiles': '{extracted} / {total} 个文件',
   'install.recoveryNeeded': '上次安装意外中断，请关闭占用谱面文件的程序后重试',
   'install.errFailed': '安装失败，请检查网络连接后重试',

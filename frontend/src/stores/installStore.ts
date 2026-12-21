@@ -27,6 +27,8 @@ interface InstallStoreState {
   // First-time directory confirmation gate
   confirmChart: ChartItem | null;
   confirmCallback: (() => void) | null;
+  // Explicit confirmation gate before deleting locally modified/outdated charts
+  confirmDeleteChart: ChartItem | null;
 
   // Actions
   applyActivity: (snap: ActivitySnapshot) => void;
@@ -38,7 +40,10 @@ interface InstallStoreState {
   requireDirectoryConfirmation: (onConfirmed: () => void) => boolean;
   closeDirConfirm: () => void;
   confirmDirAndResume: () => Promise<void>;
-  deleteChart: (chart: ChartItem) => Promise<boolean>;
+  requestDeleteChart: (chart: ChartItem) => Promise<boolean>;
+  closeDeleteConfirm: () => void;
+  confirmDeleteDifferentChart: () => Promise<boolean>;
+  deleteChart: (chart: ChartItem, expectedHash?: string) => Promise<boolean>;
 }
 
 function isJobActive(state: string): boolean {
@@ -61,6 +66,7 @@ export const useInstallStore = create<InstallStoreState>((set, get) => ({
 
   confirmChart: null,
   confirmCallback: null,
+  confirmDeleteChart: null,
 
   applyActivity: (snap) => {
     const jobsById: Record<string, JobSnapshot> = {};
@@ -250,10 +256,42 @@ export const useInstallStore = create<InstallStoreState>((set, get) => ({
     }
   },
 
-  deleteChart: async (chart) => {
+  requestDeleteChart: async (chart) => {
+    const ref = chart.fileReference.toLowerCase();
+    if (!ref) return false;
+    const state = get();
+    if (state.activeJobsCount > 0 || state.deletingBySong[chart.id]) return false;
+    const presence = state.presenceMap[ref];
+    if (presence === 'installed') {
+      return state.deleteChart(chart, chart.updateHash);
+    }
+    if (presence === 'different' && state.localHashes[ref]) {
+      set({ confirmDeleteChart: chart });
+      return false;
+    }
+    return false;
+  },
+
+  closeDeleteConfirm: () => set({ confirmDeleteChart: null }),
+
+  confirmDeleteDifferentChart: async () => {
+    const chart = get().confirmDeleteChart;
+    if (!chart) return false;
+    const ref = chart.fileReference.toLowerCase();
+    const localHash = get().localHashes[ref];
+    set({ confirmDeleteChart: null });
+    if (!localHash) {
+      void get().checkSingleChart(chart);
+      return false;
+    }
+    return get().deleteChart(chart, localHash);
+  },
+
+  deleteChart: async (chart, expectedHash) => {
     const cfg = useAppStore.getState().config;
     const ref = chart.fileReference.toLowerCase();
-    if (!cfg || !ref || !chart.updateHash) return false;
+    const hashToVerify = (expectedHash || chart.updateHash || '').toLowerCase();
+    if (!cfg || !ref || !hashToVerify) return false;
     if (get().activeJobsCount > 0 || get().deletingBySong[chart.id]) return false;
 
     set((s) => ({
@@ -262,7 +300,7 @@ export const useInstallStore = create<InstallStoreState>((set, get) => ({
     }));
 
     try {
-      await getBridge().deleteChart(cfg.revision, chart.id, ref, chart.updateHash);
+      await getBridge().deleteChart(cfg.revision, chart.id, ref, hashToVerify);
       set((s) => {
         const nextDel = { ...s.deletingBySong };
         delete nextDel[chart.id];

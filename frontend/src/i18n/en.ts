@@ -259,6 +259,11 @@ export const en = {
   'install.actionDelete': 'Delete',
   'install.actionDeleting': 'Deleting…',
   'install.deleteAria': 'Delete local chart: {title}',
+  'deleteConfirm.title': 'Delete local chart',
+  'deleteConfirm.body':
+    'The local files for "{title}" differ from the current SpinShare version (either updated online or edited locally). Deleting will permanently remove the local chart files and cannot be undone.',
+  'deleteConfirm.cancel': 'Cancel',
+  'deleteConfirm.confirm': 'Delete permanently',
   'install.progressFiles': '{extracted} / {total} files',
   'install.recoveryNeeded': 'Previous install was interrupted. Close programs locking chart files and retry',
   'install.errFailed': 'Installation failed. Check your connection and try again',

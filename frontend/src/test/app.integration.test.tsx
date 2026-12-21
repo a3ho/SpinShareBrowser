@@ -59,6 +59,7 @@ function resetStores() {
     activeJobsCount: 0,
     confirmChart: null,
     confirmCallback: null,
+    confirmDeleteChart: null,
   });
   useSessionStore.setState({
     status: {
@@ -493,5 +494,43 @@ describe('App integration & UI invariants', () => {
       expect(screen.getByTestId('account-chip')).toHaveTextContent('NovaChart');
     });
     expect(mock.loginWithPassword).toHaveBeenLastCalledWith('NovaChart', 'good-pass', true);
+  });
+
+  it('requires explicit confirmation to delete locally different charts and verifies observed localHash', async () => {
+    resetStores();
+    const localDiffHash = '0123456789abcdef0123456789abcdef';
+    const mock = createMockBridge({
+      indexInstallations: vi.fn(async (rev: string) => ({
+        settingsRevision: rev,
+        installations: [{ fileReference: 'spinshare_1111aaaa', updateHash: localDiffHash }],
+      })),
+      deleteChart: vi.fn(async (rev: string, songId: number) => ({
+        settingsRevision: rev,
+        songId,
+        deleted: true,
+        filesDeleted: 3,
+      })),
+    });
+    setBridgeOverride(mock);
+    const user = userEvent.setup();
+
+    render(<App />);
+
+    // Chart 201 has catalog hash 'md5hash201' != localDiffHash -> marked 'different', delete button visible.
+    const deleteBtn = await screen.findByTestId('delete-btn-201');
+    await user.click(deleteBtn);
+
+    // Must NOT delete immediately; confirmation dialog must appear first.
+    expect(mock.deleteChart).not.toHaveBeenCalled();
+    expect(await screen.findByTestId('delete-different-dialog')).toBeInTheDocument();
+
+    // Confirming calls backend deleteChart with the observed localHash (not catalog updateHash).
+    await user.click(screen.getByTestId('confirm-delete-different-btn'));
+    await waitFor(() => {
+      expect(mock.deleteChart).toHaveBeenCalledWith('rev-1', 201, 'spinshare_1111aaaa', localDiffHash);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('delete-btn-201')).not.toBeInTheDocument();
+    });
   });
 });

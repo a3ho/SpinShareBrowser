@@ -296,3 +296,77 @@ export function HostConfirmDialog() {
     </Dialog.Root>
   );
 }
+
+export function DeleteDifferentDialog() {
+  const t = useT();
+  const confirmDeleteChart = useInstallStore((s) => s.confirmDeleteChart);
+  const closeDeleteConfirm = useInstallStore((s) => s.closeDeleteConfirm);
+  const confirmDeleteDifferentChart = useInstallStore((s) => s.confirmDeleteDifferentChart);
+  const [busy, setBusy] = useState(false);
+
+  if (!confirmDeleteChart) return null;
+
+  const handleConfirm = async () => {
+    setBusy(true);
+    try {
+      await confirmDeleteDifferentChart();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog.Root
+      open
+      onOpenChange={(next) => {
+        if (!next && !busy) closeDeleteConfirm();
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay className={styles.overlay} />
+        <Dialog.Content
+          className={styles.dialog}
+          aria-describedby={undefined}
+          data-testid="delete-different-dialog"
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
+          <header className={styles.dialogHeader}>
+            <Dialog.Title className={styles.dialogTitle}>{t('deleteConfirm.title')}</Dialog.Title>
+            <Dialog.Close asChild>
+              <button type="button" className={styles.closeBtn} aria-label={t('window.close')}>
+                <IconClose size={16} />
+              </button>
+            </Dialog.Close>
+          </header>
+
+          <div className={styles.dialogBody}>
+            <p className={styles.dialogText}>
+              {t('deleteConfirm.body', { title: confirmDeleteChart.title })}
+            </p>
+          </div>
+
+          <footer className={styles.dialogFooter}>
+            <button
+              type="button"
+              className={styles.btnSecondary}
+              disabled={busy}
+              onClick={closeDeleteConfirm}
+            >
+              {t('deleteConfirm.cancel')}
+            </button>
+            <button
+              type="button"
+              className="btn-danger"
+              disabled={busy}
+              data-testid="confirm-delete-different-btn"
+              onClick={() => void handleConfirm()}
+            >
+              {t('deleteConfirm.confirm')}
+            </button>
+          </footer>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}

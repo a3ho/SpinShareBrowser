@@ -58,6 +58,7 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
   // Fine-grained install/delete slice for THIS chart only
   const refKey = chart.fileReference.toLowerCase();
   const presence = useInstallStore((s) => (refKey ? s.presenceMap[refKey] : undefined));
+  const localHash = useInstallStore((s) => (refKey ? s.localHashes[refKey] : undefined));
   const indexLoaded = useInstallStore((s) => s.indexLoaded);
   const activeJob = useInstallStore((s) => s.activeJobBySong[chart.id]);
   const lastError = useInstallStore((s) => s.lastErrorBySong[chart.id]);
@@ -66,7 +67,7 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
   const anyActiveJobs = useInstallStore((s) => s.activeJobsCount > 0);
   const anyDeleting = useInstallStore((s) => Object.values(s.deletingBySong).some(Boolean));
   const requestInstall = useInstallStore((s) => s.requestInstall);
-  const deleteChart = useInstallStore((s) => s.deleteChart);
+  const requestDeleteChart = useInstallStore((s) => s.requestDeleteChart);
 
   // Fine-grained session slice
   const session = useSessionStore((s) => s.status);
@@ -491,15 +492,15 @@ export const ChartCard: React.FC<ChartCardProps> = React.memo(({ chart, allowTag
             />
           )}
 
-          {/* Delete button ONLY for exact hash matches (never for 'different' or 'unknown') */}
-          {presence === 'installed' && (
+          {/* Exact matches delete immediately; 'different' requires explicit confirmation and verifies localHash */}
+          {(presence === 'installed' || (presence === 'different' && Boolean(localHash))) && (
             <button
               type="button"
               className={styles.deleteBtn}
               disabled={exiting || anyActiveJobs || isDeleting}
               aria-label={t('install.deleteAria', { title: chart.title })}
               data-testid={`delete-btn-${chart.id}`}
-              onClick={() => void deleteChart(chart)}
+              onClick={() => void requestDeleteChart(chart)}
             >
               {isDeleting ? t('install.actionDeleting') : t('install.actionDelete')}
             </button>
